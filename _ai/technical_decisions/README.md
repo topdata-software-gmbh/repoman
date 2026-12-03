@@ -14,3 +14,4 @@ Architecture Decision Records for RepoMan.
 - [ADR__261031-1__app-owned-translations-and-dictionary-free-kit.md](ADR__261031-1__app-owned-translations-and-dictionary-free-kit.md) — App-owned translations with a dictionary-free UI kit.
 - [ADR__261101-1__scan-progress-streaming-over-typed-event-bus.md](ADR__261101-1__scan-progress-streaming-over-typed-event-bus.md) — Stream scan progress (started/found/tick/inspected/done) over the typed event bus.
 - [ADR__261119-1__plain-language-base-with-git-wording-overlay.md](ADR__261119-1__plain-language-base-with-git-wording-overlay.md) — Plain-language base copy with a personal Git-wording overlay.
+- [ADR__261129-1__remote-machines-over-ssh-polling.md](ADR__261129-1__remote-machines-over-ssh-polling.md) — Repositories on remote machines over one multiplexed connection, polled; no remote daemon.
