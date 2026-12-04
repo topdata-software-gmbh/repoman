@@ -13,6 +13,8 @@ export interface AllReposFilters {
   groupId: string;
   kind: RepoKind | 'all';
   search: string;
+  /** 'all' | 'local' | a machine id (specs/006, US1-AC3). */
+  machine: string;
 }
 
 export const emptyAllReposFilters = (): AllReposFilters => ({
@@ -20,6 +22,7 @@ export const emptyAllReposFilters = (): AllReposFilters => ({
   groupId: 'all',
   kind: 'all',
   search: '',
+  machine: 'all',
 });
 
 export function matchesStatus(
@@ -84,14 +87,47 @@ export function filterAllRepos(
 
     if (filters.kind !== 'all' && repo.kind !== filters.kind) return false;
 
+    if (filters.machine === 'local' && repo.machineId) return false;
+    if (
+      filters.machine !== 'all' &&
+      filters.machine !== 'local' &&
+      repo.machineId !== filters.machine
+    ) {
+      return false;
+    }
+
     if (search) {
       const haystack =
-        `${repo.name} ${repo.path} ${repo.state.currentBranch}`.toLowerCase();
+        `${repo.name} ${repo.path} ${repo.state.currentBranch} ${repo.machine ?? ''}`.toLowerCase();
       if (!haystack.includes(search)) return false;
     }
 
     return true;
   });
+}
+
+export type AllReposSort = 'machine' | 'name';
+
+/** Explicit sort: by machine (default, key order) or by project name. */
+export function sortAllRepos(repos: Repository[], sort: AllReposSort): Repository[] {
+  const sorted = [...repos];
+  if (sort === 'name') {
+    sorted.sort(
+      (a, b) =>
+        a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) ||
+        a.path.localeCompare(b.path),
+    );
+    return sorted;
+  }
+  sorted.sort((a, b) => {
+    const machineA = a.machine ?? '';
+    const machineB = b.machine ?? '';
+    return (
+      machineA.localeCompare(machineB, undefined, { sensitivity: 'base' }) ||
+      a.path.localeCompare(b.path)
+    );
+  });
+  return sorted;
 }
 
 export function countByStatus(

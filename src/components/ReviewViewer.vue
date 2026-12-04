@@ -143,7 +143,9 @@ function refresh(): void {
         :message="
           comparison?.error?.code === 'head-not-found'
             ? t('review.headNotFound.text')
-            : t('review.unavailable.text')
+            : comparison?.error?.code?.startsWith('machine-')
+              ? t(errorLabelKey(comparison?.error?.code))
+              : t('review.unavailable.text')
         "
         tone="warning"
       />

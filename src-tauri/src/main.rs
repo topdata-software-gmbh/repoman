@@ -1,24 +1,32 @@
 mod commands {
     pub mod config_commands;
     pub mod git_commands;
+    pub mod machine_commands;
 }
 mod commitgen;
 mod config;
 mod events;
 mod git_log;
 mod git_runner;
+mod machines;
 mod macros;
 mod models;
+mod monitor;
 mod review;
 mod scanner;
 mod service;
+mod sources;
 mod watcher;
 mod web;
 
 use commands::config_commands::*;
 use commands::git_commands::*;
+use commands::machine_commands::*;
 use config::ConfigManager;
+use monitor::{Monitor, VisibilityRegistry};
+use service::build_machine_registry;
 use std::path::PathBuf;
+use std::sync::Arc;
 use tauri::{Emitter, Manager};
 use watcher::{EventBus, WatcherState};
 use web::WebOptions;
@@ -84,14 +92,24 @@ fn run_desktop(cli: Cli) {
         Some(path) => ConfigManager::from_path(path),
         None => ConfigManager::init(),
     };
+    let config_path = config_manager.config_path().to_path_buf();
     let event_bus = EventBus::new();
     let watcher_state = WatcherState::new(event_bus.clone());
+    let registry = build_machine_registry();
+    if let Ok(snapshot) = config_manager.snapshot() {
+        registry.sync_from_config(&snapshot);
+    }
+    let visibility = Arc::new(VisibilityRegistry::new());
+    let registry_monitor = Arc::clone(&registry);
+    let visibility_monitor = Arc::clone(&visibility);
 
     tauri::Builder::default()
         .manage(config_manager)
         .manage(event_bus)
         .manage(watcher_state)
-        .setup(|app| {
+        .manage(Arc::clone(&registry))
+        .manage(Arc::clone(&visibility))
+        .setup(move |app| {
             let event_bus = app.state::<EventBus>().inner().clone();
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -110,9 +128,26 @@ fn run_desktop(cli: Cli) {
                         crate::events::AppEvent::CommitGen(commit_gen) => {
                             let _ = handle.emit("commitgen:repo", commit_gen);
                         }
+                        crate::events::AppEvent::ReposRefreshed(refreshed) => {
+                            let _ = handle.emit("repos:refreshed", refreshed);
+                        }
+                        crate::events::AppEvent::MachineState(state) => {
+                            let _ = handle.emit("machine:state", state);
+                        }
                     }
                 }
             });
+
+            // The monitor reads the same config file; every mutation persists
+            // before waking it, so a restart is never required.
+            let monitor_config = Arc::new(ConfigManager::from_path(config_path.clone()));
+            let monitor = Monitor::new(
+                monitor_config,
+                Arc::clone(&registry_monitor),
+                Arc::clone(&visibility_monitor),
+                app.state::<EventBus>().inner().clone(),
+            );
+            tauri::async_runtime::spawn(monitor.run());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -131,7 +166,16 @@ fn run_desktop(cli: Cli) {
             list_group_branches,
             generate_commit_messages,
             review_project,
-            review_file
+            review_file,
+            get_machines,
+            add_machine,
+            update_machine,
+            remove_machine,
+            check_machine,
+            discover_machine_repositories,
+            list_repositories,
+            refresh_all_repositories,
+            set_visibility
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

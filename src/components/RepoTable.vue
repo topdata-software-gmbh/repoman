@@ -14,7 +14,7 @@ const rows = computed(() => {
   if (!term) return store.filteredRepositories;
 
   return store.filteredRepositories.filter((repo) =>
-    `${repo.name} ${repo.path} ${repo.state.currentBranch}`.toLowerCase().includes(term),
+    `${repo.name} ${repo.path} ${repo.state.currentBranch} ${repo.machine ?? ''}`.toLowerCase().includes(term),
   );
 });
 

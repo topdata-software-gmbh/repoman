@@ -40,6 +40,17 @@ const kindOptions = computed<Array<{ value: RepoKind | 'all'; label: string }>>(
   { value: 'other', label: t('filters.other') },
 ]);
 
+const machineOptions = computed(() => [
+  { value: 'all', label: t('filters.allMachines') },
+  { value: 'local', label: t('filters.localMachine') },
+  ...store.machines.map((machine) => ({ value: machine.id, label: machine.name })),
+]);
+
+const sortOptions = computed(() => [
+  { value: 'machine', label: t('filter.byMachine') },
+  { value: 'name', label: t('filter.byName') },
+]);
+
 const kindFilter = computed({
   get: () => store.allReposFilters.kind,
   set: (value: string) => {
@@ -67,6 +78,7 @@ const hasFilters = computed(() => {
     filters.statuses.length > 0 ||
     filters.groupId !== 'all' ||
     filters.kind !== 'all' ||
+    filters.machine !== 'all' ||
     filters.search.trim() !== ''
   );
 });
@@ -76,7 +88,8 @@ const activeFilterCount = computed(() => {
   return (
     filters.statuses.length +
     (filters.groupId !== 'all' ? 1 : 0) +
-    (filters.kind !== 'all' ? 1 : 0)
+    (filters.kind !== 'all' ? 1 : 0) +
+    (filters.machine !== 'all' ? 1 : 0)
   );
 });
 
@@ -162,6 +175,20 @@ const scanningLine = computed(() => {
             <TdFormField :label="t('filters.type')">
               <template #default="{ id }">
                 <TdSelect :id="id" v-model="kindFilter" :options="kindOptions" />
+              </template>
+            </TdFormField>
+
+            <TdFormField :label="t('filters.machine')">
+              <template #default="{ id }">
+                <TdSelect :id="id" v-model="store.allReposFilters.machine" :options="machineOptions" />
+              </template>
+            </TdFormField>
+          </div>
+
+          <div class="mt-3">
+            <TdFormField :label="t('allRepos.filter')">
+              <template #default="{ id }">
+                <TdSelect :id="id" v-model="store.allReposSort" :options="sortOptions" />
               </template>
             </TdFormField>
           </div>

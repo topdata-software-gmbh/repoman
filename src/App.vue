@@ -9,6 +9,7 @@ import GitLogDrawer from './components/GitLogDrawer.vue';
 import GroupEditorModal from './components/GroupEditorModal.vue';
 import GuidanceBanner from './components/GuidanceBanner.vue';
 import HelpModal from './components/HelpModal.vue';
+import MachinesModal from './components/MachinesModal.vue';
 import OnboardingWizard from './components/OnboardingWizard.vue';
 import RepoTable from './components/RepoTable.vue';
 import ReviewViewer from './components/ReviewViewer.vue';
@@ -33,6 +34,8 @@ onMounted(async () => {
       onGitStep: (step) => store.recordGitStep(step),
       onScanProgress: (event) => store.applyScanProgress(event),
       onCommitGen: (event) => store.handleCommitGenEvent(event),
+      onReposRefreshed: (event) => store.applyReposRefreshed(event),
+      onMachineState: (event) => store.applyMachineState(event),
     });
   } catch (error) {
     store.showToast('error', t('app.liveUpdatesUnavailable.title'), String(error));
@@ -58,6 +61,7 @@ onUnmounted(() => unsubscribe?.());
 
       <GroupEditorModal />
       <AddScanPathModal />
+      <MachinesModal />
       <SaveChangesModal />
       <HelpModal />
       <GitLogDrawer />

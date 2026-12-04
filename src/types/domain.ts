@@ -4,6 +4,103 @@ export interface ScanPath {
   maxDepth: number;
   enabled: boolean;
   excludePatterns: string[];
+  /** `null`/omitted = this computer (specs/006, data-model E5). */
+  machineId?: string | null;
+}
+
+// --- Remote machines (specs/006-remote-machines, data-model E1–E9) ---
+
+export type MachineStateKind = 'upToDate' | 'outOfDate' | 'needsLogin';
+export type MachineReason =
+  | 'unreachable'
+  | 'timeout'
+  | 'authRequired'
+  | 'hostKeyUnknown'
+  | 'gitMissing'
+  | 'folderUnreadable'
+  | 'neverChecked';
+
+export interface CachedRepository {
+  path: string;
+  name: string;
+  kind: RepoKind;
+  discoveredAt: number;
+}
+
+export interface Machine {
+  id: string;
+  name: string;
+  target: string;
+  connectCommand: string | null;
+  repositories: CachedRepository[];
+  lastState: MachineStateKind;
+  lastCheckedAt: number | null;
+  lastOkAt: number | null;
+  lastReason: MachineReason | null;
+  createdAt: number;
+}
+
+export interface MachineState {
+  state: MachineStateKind;
+  reason: MachineReason | null;
+  lastCheckedAt: number | null;
+  lastOkAt: number | null;
+  nextRetryAt: number | null;
+  checksSlowed: boolean;
+}
+
+export interface RepoStatusUpdate {
+  key: string;
+  isAccessible: boolean;
+  state: GitRepoState;
+  stateToken: string;
+  contentToken?: string | null;
+}
+
+export interface ReposRefreshedEvent {
+  machineId: string | null;
+  machineName: string | null;
+  at: number;
+  updates: RepoStatusUpdate[];
+}
+
+export interface MachineStateEvent {
+  machineId: string;
+  name: string;
+  state: MachineStateKind;
+  reason: MachineReason | null;
+  lastCheckedAt: number | null;
+  lastOkAt: number | null;
+  nextRetryAt: number | null;
+  checksSlowed: boolean;
+}
+
+export interface AffectedGroup {
+  id: string;
+  name: string;
+  removedRepoPaths: string[];
+}
+
+export interface MachineRemovalReport {
+  machineName: string;
+  removedRepositories: number;
+  removedScanPaths: number;
+  affectedGroups: AffectedGroup[];
+}
+
+export interface ActionGuard {
+  repoKey: string;
+  stateToken: string;
+}
+
+export interface RefusedRepo {
+  repoPath: string;
+  reason: string;
+}
+
+export interface GroupActionResult {
+  results: OperationResult[];
+  refused: RefusedRepo[];
 }
 
 export interface RemoteInfo {
@@ -50,6 +147,11 @@ export interface Repository {
   state: GitRepoState;
   groupIds: string[];
   kind: RepoKind;
+  /** Machine display name; absent/null = this computer. */
+  machine?: string | null;
+  machineId?: string | null;
+  /** Guard token; empty before the first successful check. */
+  stateToken?: string;
 }
 
 export interface GroupSettings {
@@ -71,6 +173,7 @@ export interface AppConfig {
   groups: RepoGroup[];
   onboarding: OnboardingState;
   ai?: AiSettings | null;
+  machines?: Machine[];
 }
 
 export interface OperationResult {
@@ -82,6 +185,9 @@ export interface OperationResult {
   runId: string | null;
   /** HEAD hash after a successful commit; null for group actions and failures. */
   commitHash: string | null;
+  /** Honest outcome; a dropped stream is `unknown`, never success. */
+  outcome?: 'success' | 'failed' | 'unknown';
+  errorCode?: string | null;
 }
 
 export interface BranchInfo {
@@ -143,6 +249,10 @@ export interface ProjectComparison {
   summary: ReviewSummary;
   saved: SavedCommit | null;
   error: ReviewError | null;
+  /** Machine display name; null/absent = this computer. */
+  machine?: string | null;
+  /** Bounded diff digest for the open comparison (specs/006, R6). */
+  contentToken?: string;
 }
 
 export type DiffRowKind = 'same' | 'changed' | 'added' | 'removed';
@@ -242,6 +352,7 @@ export interface GitStepEvent {
   durationMs: number;
   message: string | null;
   alias: string | null;
+  machine?: string | null;
 }
 
 export interface GitLogRow {
@@ -281,6 +392,8 @@ export interface ScanProgressEvent {
   foundCount?: number;
   elapsedMs?: number;
   error?: string | null;
+  /** Machine display name for remote discovery; null/absent = this computer. */
+  machine?: string | null;
 }
 
 export interface ScanActivityEntry {

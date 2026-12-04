@@ -10,6 +10,8 @@ implements that decision and records the places where implementation detail
 refines it (research R3, R5, R6, R7, R9). The ADR's approximate "~30 s" ceiling
 is refined to the interval the 2 % success criterion implies (≈45 s at 500
 repositories, growing beyond); the ADR should be amended when the feature lands.
+See the [2026-12-03 amendment](../../_ai/technical_decisions/ADR__261129-1__remote-machines-over-ssh-polling.md#amendment-2026-12-03)
+for the measured cadence and the two-lane monitor.
 
 ## Summary
 

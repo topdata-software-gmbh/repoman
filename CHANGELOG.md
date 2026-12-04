@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Repositories on other computers.** Save a connection address, search a
+  folder on that machine, and see its projects beside your local ones with a
+  *build-box* / *This computer* label. Review is read-only over one multiplexed
+  SSH connection per machine; nothing is installed and no credential is stored.
+  On-screen rows and an open comparison refresh automatically (within 5 s, new
+  files within 15 s), hidden windows stop checking, unreachable machines keep
+  their last-known rows with a retry countdown, and guarded actions refuse a
+  whole group when any member changed. AI commit-message suggestions remain
+  local-only; typed messages save on every machine.
+- `machines[]` in `config.json`, machine-owned scan paths, `repos-refreshed` and
+  `machine-state` events, and the machine CRUD, discovery, visibility, and
+  repository-list commands/routes shared by desktop and web.
+- Local/remote parity tests run the same static POSIX scripts through the host
+  `sh`, so both sources produce identical rows, inventories, and previews and
+  leave `git status`, `HEAD`, and `.git` mtimes untouched.
+
 - Personal plain-language / Git wording preference beside the language switcher,
   stored per device under `topdata.wording.v1`. Plain stays the default; Git
   terminology is a typed overlay for operation labels, dialog titles, toasts,

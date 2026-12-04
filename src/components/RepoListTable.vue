@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
   AlertCircle,
   ArrowDownToLine,
@@ -14,6 +14,7 @@ import { TdBadge, TdButton, TdSpinner } from '@topdata-software-gmbh/ui-kit-web-
 import { useRepoStore } from '../stores/repoStore';
 import { operationHint, t } from '../lib/i18n';
 import { branchLabel, statusBadges } from '../lib/repoStatus';
+import MachineBadge from './MachineBadge.vue';
 import OperationHint from './OperationHint.vue';
 import type { Repository } from '../types/domain';
 
@@ -28,6 +29,50 @@ const props = withDefaults(
 const store = useRepoStore();
 const refreshing = ref<string | null>(null);
 const pendingAction = ref<{ path: string; action: 'pull' | 'push' } | null>(null);
+const container = ref<HTMLElement | null>(null);
+let observer: IntersectionObserver | null = null;
+const visibleKeys = new Set<string>();
+
+function observeRows(): void {
+  if (!observer || !container.value) return;
+  const rows = container.value.querySelectorAll<HTMLElement>('tr[data-repo-key]');
+  rows.forEach((row) => observer?.observe(row));
+}
+
+onMounted(() => {
+  if (typeof IntersectionObserver === 'undefined') return;
+  observer = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        const key = (entry.target as HTMLElement).dataset.repoKey;
+        if (!key) continue;
+        if (entry.isIntersecting) visibleKeys.add(key);
+        else visibleKeys.delete(key);
+      }
+      store.setVisibleKeys([...visibleKeys]);
+    },
+    { root: container.value, threshold: 0.05 },
+  );
+  void nextTick(observeRows);
+});
+
+watch(
+  () => props.repos,
+  () => {
+    visibleKeys.clear();
+    void nextTick(observeRows);
+  },
+);
+
+onBeforeUnmount(() => {
+  observer?.disconnect();
+  observer = null;
+  store.setVisibleKeys([]);
+});
+
+function stateFor(repo: Repository) {
+  return repo.machineId ? store.machineStates.get(repo.machineId) ?? null : null;
+}
 
 async function refresh(path: string): Promise<void> {
   if (refreshing.value) return;
@@ -61,13 +106,14 @@ function saveButtonHint(repo: Repository): string {
 </script>
 
 <template>
-  <div class="min-h-0 flex-1 overflow-auto">
-    <table class="w-full min-w-[720px] border-collapse text-left">
+  <div ref="container" class="min-h-0 flex-1 overflow-auto">
+    <table class="w-full min-w-[860px] border-collapse text-left">
       <thead
         class="sticky top-0 z-10 border-b border-border bg-surface/95 text-[11px] font-medium text-fg-muted backdrop-blur"
       >
         <tr>
           <th class="px-4 py-2.5">{{ t('table.project') }}</th>
+          <th class="px-4 py-2.5">{{ t('table.machine') }}</th>
           <th class="px-4 py-2.5">{{ t('table.status') }}</th>
           <th class="px-4 py-2.5">{{ t('table.lastChange') }}</th>
           <th class="w-28 px-3 py-2.5"><span class="sr-only">{{ t('table.actions') }}</span></th>
@@ -77,6 +123,7 @@ function saveButtonHint(repo: Repository): string {
         <tr
           v-for="repo in props.repos"
           :key="repo.id"
+          :data-repo-key="repo.path"
           class="group transition-colors hover:bg-canvas/70"
           :class="{ 'opacity-60': !repo.isAccessible }"
         >
@@ -107,6 +154,13 @@ function saveButtonHint(repo: Repository): string {
                 {{ repo.path }}
               </span>
             </div>
+            <p v-if="!repo.isAccessible" class="mt-1 text-[10px] text-warning-fg">
+              {{ t('table.machineUnavailable', { action: t('machineState.action.check') }) }}
+            </p>
+          </td>
+
+          <td class="px-4 py-3.5">
+            <MachineBadge :repo="repo" :machine-state="stateFor(repo)" />
           </td>
 
           <td class="px-4 py-3.5">

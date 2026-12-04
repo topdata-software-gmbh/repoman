@@ -568,6 +568,84 @@ export const en = {
   'validation.nameEveryGroup': 'Give every included group a name.',
   'validation.uniqueGroupNames': 'Give each group a different name.',
   'validation.confirmGroup': 'Confirm at least one group before finishing.',
+
+  // Machines (specs/006-remote-machines)
+  'machines.title': 'Computers',
+  'machines.thisComputer': 'This computer',
+  'machines.add': 'Add a computer',
+  'machines.edit': 'Edit',
+  'machines.remove': 'Remove',
+  'machines.name': 'Name',
+  'machines.nameHint': 'A short name, for example "build-box".',
+  'machines.target': 'Address',
+  'machines.targetHint': 'The name from your SSH settings or user@server.',
+  'machines.connectCommand': 'Connection command (optional)',
+  'machines.connectHint': 'Use {target} for the address and {socket} for the connection socket.',
+  'machines.checkNow': 'Check now',
+  'machines.searchThisComputer': 'Search this computer',
+  'machines.none': 'No computers added yet',
+  'machines.noneHint': 'Add a computer to see its projects next to your local ones.',
+  'machines.addHint': 'Nothing is installed on the other computer.',
+  'machines.removeConfirm':
+    'Remove "{name}"? Its projects disappear from this list. Nothing on the computer itself changes.',
+  'machines.removeSummary': '{repositories} projects and {scanPaths} folders were removed.',
+  'machines.affectedGroups': 'Groups changed: {groups}.',
+  'machines.duplicate': 'A computer with this name already exists.',
+  'machines.invalidName': 'Use 1 to 64 characters, without a colon or leading slash.',
+  'machines.invalidTarget': 'Enter an address without a leading dash.',
+  'machines.invalidCommand': 'This connection command cannot be read.',
+  'machines.ready': 'Ready',
+  'machines.probing': 'Checking the connection…',
+  'machines.aiLocalOnly': 'Suggestions are available for local computers only.',
+  'machines.repositories': '{count} projects',
+  'machines.scanPathMachine': 'Computer',
+  'machines.remoteFolderHint': 'The folder is checked on the chosen computer when you search.',
+
+  // Machine state
+  'machineState.upToDate': 'Up to date',
+  'machineState.outOfDate': 'Not checked recently',
+  'machineState.needsLogin': 'Sign-in needed',
+  'machineState.reason.unreachable': 'Not reachable',
+  'machineState.reason.timeout': 'Took too long',
+  'machineState.reason.authRequired': 'Sign-in needed',
+  'machineState.reason.hostKeyUnknown': 'Host identity changed',
+  'machineState.reason.gitMissing': 'Git is missing',
+  'machineState.reason.folderUnreadable': 'Folder cannot be read',
+  'machineState.reason.neverChecked': 'Not checked yet',
+  'machineState.action.signIn': 'Open a terminal and run ssh {target} once.',
+  'machineState.action.installGit': 'Install Git on the computer and check again.',
+  'machineState.action.checkFolder': 'Check the folder on the computer.',
+  'machineState.action.retry': 'Checks retry automatically.',
+  'machineState.action.check': 'Check again.',
+  'machineState.lastChecked': 'Last checked {time}',
+  'machineState.lastOk': 'Last successful check {time}',
+  'machineState.never': 'never',
+  'machineState.checksSlowed': 'This computer has many projects, so checks are slower.',
+  'machineState.retryIn': 'Next try in {time}',
+
+  // Freshness
+  'freshness.within': 'Updates appear within a few seconds.',
+  'freshness.updatedAutomatically': 'Updated automatically',
+  'freshness.outOfDate': 'This view is out of date',
+  'freshness.newFilesWindow': 'New files appear within 15 seconds.',
+
+  // Action guards
+  'actions.refusedStale': 'Nothing changed — {names} changed in the meantime.',
+  'actions.outcomeUnknown':
+    'We could not confirm whether the action finished. The project was refreshed.',
+  'actions.guardMissing':
+    'This action needs a fresh state. Refresh the projects and try again.',
+
+  // Filters and table
+  'filters.machine': 'Computer',
+  'filters.allMachines': 'All computers',
+  'filters.localMachine': 'This computer',
+  'filter.byMachine': 'By computer',
+  'filter.byName': 'By name',
+  'table.machine': 'Computer',
+  'table.machineUnavailable': 'Not reachable — {action}',
+  'toolbar.refreshMachine': 'Check one computer',
+  'toolbar.refreshAll': 'Check everything',
 } as const;
 
 export type MessageKey = keyof typeof en;

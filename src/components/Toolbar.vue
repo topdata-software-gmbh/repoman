@@ -99,6 +99,13 @@ async function runAction(
     activeAction.value = null;
   }
 }
+
+async function refreshEverything(): Promise<void> {
+  await Promise.all([
+    store.scanRepositories(),
+    ...store.machines.map((machine) => store.checkMachine(machine.id)),
+  ]);
+}
 </script>
 
 <template>
@@ -243,6 +250,16 @@ async function runAction(
           <template #icon><FolderSearch /></template>
           {{ t('toolbar.lookForProjects') }}
           <template #description>{{ t('toolbar.lookForProjectsHint') }}</template>
+        </TdMenuItem>
+        <TdMenuItem @select="store.openMachinesModal">
+          <template #icon><RefreshCw /></template>
+          {{ t('toolbar.refreshMachine') }}
+          <template #description>{{ t('freshness.within') }}</template>
+        </TdMenuItem>
+        <TdMenuItem :disabled="busy" @select="refreshEverything">
+          <template #icon><RefreshCw /></template>
+          {{ t('toolbar.refreshAll') }}
+          <template #description>{{ t('freshness.updatedAutomatically') }}</template>
         </TdMenuItem>
         <TdMenuItem @select="store.openGitLog()">
           <template #icon><Terminal /></template>

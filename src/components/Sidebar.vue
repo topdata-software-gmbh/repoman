@@ -147,6 +147,54 @@ function scanChipLabel(): string {
         </div>
       </TdSidebarSection>
 
+      <TdSidebarSection :label="t('machines.title')">
+        <template #action>
+          <TdButton
+            variant="ghost"
+            size="sm"
+            class="p-0.5 text-fg-dim"
+            :title="t('machines.add')"
+            :aria-label="t('machines.add')"
+            @click="store.openMachinesModal"
+          >
+            <template #icon-left><TdIcon name="plus" /></template>
+          </TdButton>
+        </template>
+
+        <TdSidebarItem @click="store.openMachinesModal">
+          <template #icon><TdIcon name="dashboard" /></template>
+          <span class="truncate">{{ t('machines.thisComputer') }}</span>
+          <template #trailing>
+            <span class="text-[11px] text-fg-dim">
+              {{ store.repositories.filter((repo) => !repo.machineId).length }}
+            </span>
+          </template>
+        </TdSidebarItem>
+
+        <TdSidebarItem
+          v-for="machine in store.machines"
+          :key="machine.id"
+          @click="store.openMachinesModal"
+        >
+          <template #icon>
+            <span
+              class="h-2 w-2 shrink-0 rounded-full"
+              :class="store.machineStates.get(machine.id)?.state === 'upToDate'
+                ? 'bg-success'
+                : store.machineStates.get(machine.id)?.state === 'needsLogin'
+                  ? 'bg-warning'
+                  : 'bg-error'"
+            ></span>
+          </template>
+          <span class="truncate">{{ machine.name }}</span>
+          <template #trailing>
+            <span class="text-[11px] text-fg-dim">
+              {{ store.repositories.filter((repo) => repo.machineId === machine.id).length }}
+            </span>
+          </template>
+        </TdSidebarItem>
+      </TdSidebarSection>
+
       <TdSidebarSection :label="t('sidebar.folders')">
         <template #action>
           <TdButton

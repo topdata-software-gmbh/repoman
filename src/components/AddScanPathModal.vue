@@ -1,13 +1,25 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
-import { TdButton, TdFormField, TdInput, TdModal } from '@topdata-software-gmbh/ui-kit-web-vue3';
+import { computed, ref, watch } from 'vue';
+import {
+  TdButton,
+  TdFormField,
+  TdInput,
+  TdModal,
+  TdSelect,
+} from '@topdata-software-gmbh/ui-kit-web-vue3';
 import { t } from '../lib/i18n';
 import { useRepoStore } from '../stores/repoStore';
 
 const store = useRepoStore();
 const path = ref('');
 const maxDepth = ref('3');
+const machineId = ref<string>('local');
 const submitting = ref(false);
+
+const machineOptions = computed(() => [
+  { value: 'local', label: t('machines.thisComputer') },
+  ...(store.machines ?? []).map((machine) => ({ value: machine.id, label: machine.name })),
+]);
 
 watch(
   () => store.scanModalOpen,
@@ -15,6 +27,7 @@ watch(
     if (!open) return;
     path.value = '';
     maxDepth.value = '3';
+    machineId.value = 'local';
     submitting.value = false;
   },
 );
@@ -41,6 +54,7 @@ async function submit(): Promise<void> {
       maxDepth: Math.min(Math.max(depth, 1), 12),
       enabled: true,
       excludePatterns: [],
+      machineId: machineId.value === 'local' ? null : machineId.value,
     });
     if (added) {
       store.closeScanPathModal();
@@ -58,9 +72,13 @@ async function submit(): Promise<void> {
     @update:open="onOpenChange"
   >
     <form id="scan-path-form" class="scan-form" @submit.prevent="submit">
+      <TdFormField :label="t('machines.scanPathMachine')" v-slot="{ id }">
+        <TdSelect :id="id" v-model="machineId" :options="machineOptions" />
+      </TdFormField>
+
       <TdFormField
         :label="t('scan.pathLabel')"
-        :hint="t('scan.pathHint')"
+        :hint="machineId === 'local' ? t('scan.pathHint') : t('machines.remoteFolderHint')"
         required
         v-slot="{ id, 'aria-describedby': describedBy, invalid, required }"
       >

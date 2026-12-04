@@ -177,3 +177,23 @@ Neutral:
 - [ADR 261030-4 — Typed application event bus](ADR__261030-4__typed-event-bus-for-desktop-and-web.md)
 - [ADR 261101-1 — Scan progress over the typed event bus](ADR__261101-1__scan-progress-streaming-over-typed-event-bus.md)
 - Spec: `specs/006-remote-machines/spec.md`
+
+## Amendment (2026-12-03)
+
+The implementation refines the cadence in decision 4 with a two-lane monitor:
+
+- **Priority lane** (app visible): on-screen rows run tracked status every 2 s;
+  every 15 s the batch includes untracked files. The open comparison also
+  computes a bounded 1 MiB diff digest so a content edit to an already-dirty
+  file refreshes the viewer.
+- **Background sweep** (per machine): `max(measured × 60, 5 s)`, with no hard
+  ceiling. At the 500-repository ceiling the measured sweep is ≈0.75–0.8 s, so
+  the interval lands at ≈45–48 s and idle CPU stays near the 2 % budget. Above
+  500 repositories the interval keeps growing and `checksSlowed` tells the user
+  the machine is large; it is never clamped.
+- **Visibility**: the UI reports on-screen keys and the open key; leases expire
+  after 30 s, a hidden window pauses all cadence, and the first fresh lease
+  triggers an immediate check.
+
+The rest of the ADR stands: one multiplexed `ssh` master per machine, no remote
+artifact, strict host-key checking, and the 2/5/10-minute retry ladder.

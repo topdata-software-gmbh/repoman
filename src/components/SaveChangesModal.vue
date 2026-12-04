@@ -31,10 +31,19 @@ const totalFiles = computed(() =>
   repos.value.reduce((sum, repo) => sum + (changes.value[repo.path]?.length ?? 0), 0),
 );
 
+const remotePaths = computed(
+  () =>
+    new Set(
+      repos.value.filter((repo) => Boolean(repo.machineId)).map((repo) => repo.path),
+    ),
+);
+
+const hasRemoteRows = computed(() => remotePaths.value.size > 0);
+
 const canGenerate = computed(
   () =>
     store.commitgen.configured &&
-    repos.value.length > 0 &&
+    repos.value.some((repo) => !remotePaths.value.has(repo.path)) &&
     !loading.value &&
     !saving.value &&
     !generating.value &&
@@ -260,15 +269,18 @@ async function save(): Promise<void> {
           <p class="text-sm font-medium text-fg">{{ t('save.ai.draftLabel') }}</p>
           <p class="text-xs text-fg-muted">
             {{
-              aiState === 'missing'
-                ? t('save.ai.notConfigured')
-                : aiState === 'invalid'
-                  ? t('save.ai.badConfig')
-                  : t('save.ai.draftHint')
+              hasRemoteRows
+                ? t('machines.aiLocalOnly')
+                : aiState === 'missing'
+                  ? t('save.ai.notConfigured')
+                  : aiState === 'invalid'
+                    ? t('save.ai.badConfig')
+                    : t('save.ai.draftHint')
             }}
           </p>
         </div>
         <TdButton
+          v-if="!hasRemoteRows"
           variant="secondary"
           :disabled="!canGenerate"
           :title="canGenerate ? undefined : aiState === 'missing' ? t('save.ai.notConfigured') : t('save.ai.badConfig')"

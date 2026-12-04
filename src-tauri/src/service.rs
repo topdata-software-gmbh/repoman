@@ -1,11 +1,22 @@
 use crate::config::ConfigManager;
+use crate::events::MachineStateEvent;
 use crate::git_log::{GitObserver, GitStepEvent};
 use crate::git_runner::GitRunner;
+use crate::machines::config as machine_config;
+use crate::machines::connection::SshTransport;
+use crate::machines::discovery;
+use crate::machines::scripts;
+use crate::machines::MachineRegistry;
 use crate::models::{
-    AppConfig, BranchInfo, FileChange, OnboardingState, OperationResult, RepoGroup, Repository,
-    ScanPath,
+    ActionGuard, AppConfig, BranchInfo, CachedRepository, FileChange, GroupActionResult, Machine,
+    MachineRemovalReport, OnboardingState, OperationOutcome, OperationResult, RefusedRepo,
+    RepoGroup, Repository, ScanPath,
 };
+use crate::monitor::VisibilityRegistry;
 use crate::scanner::{RepoScanner, ScanObserver, ScanProgressEvent};
+use crate::sources::local::LocalSource;
+use crate::sources::remote::RemoteSource;
+use crate::sources::{RepoKey, RepositorySource, SourceRegistry};
 use crate::watcher::WatcherState;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -78,13 +89,22 @@ pub fn generate_commit_messages(
 }
 
 pub fn add_scan_path(config: &ConfigManager, mut scan_path: ScanPath) -> Result<AppConfig, String> {
-    let path = expand_home(&scan_path.path);
-    if !PathBuf::from(&path).is_dir() {
-        return Err(format!(
-            "That folder does not exist or cannot be opened: {path}. Check the path and try again."
-        ));
+    if scan_path.machine_id.is_some() {
+        // A machine-owned path is validated by the machine during discovery, not
+        // against this computer's disk (contracts/machine-repositories C1).
+        scan_path.path = scan_path.path.trim().to_string();
+        if scan_path.path.is_empty() || !scan_path.path.starts_with('/') {
+            return Err("path-unsupported".to_string());
+        }
+    } else {
+        let path = expand_home(&scan_path.path);
+        if !PathBuf::from(&path).is_dir() {
+            return Err(format!(
+                "That folder does not exist or cannot be opened: {path}. Check the path and try again."
+            ));
+        }
+        scan_path.path = path;
     }
-    scan_path.path = path;
 
     {
         let mut cfg = config.config.lock().map_err(|e| e.to_string())?;
@@ -310,34 +330,117 @@ fn elapsed_since(started_at: u64) -> u64 {
     epoch_ms().saturating_sub(started_at)
 }
 
-pub async fn refresh_repository(path: String, group_ids: Vec<String>) -> Repository {
-    RepoScanner::inspect_repository(&PathBuf::from(path), group_ids).await
+pub async fn refresh_repository(
+    config: &ConfigManager,
+    registry: &Arc<MachineRegistry>,
+    path: String,
+    group_ids: Vec<String>,
+) -> Result<Repository, String> {
+    let key = RepoKey::parse(&path)?;
+    if key.is_local() {
+        let sources = source_registry(registry);
+        return Ok(sources.resolve(&key).refresh(&key, group_ids).await);
+    }
+    let source = RemoteSource::new(Arc::clone(registry));
+    let machine = key.machine.clone().unwrap_or_default();
+    source.try_refresh(&key, group_ids).await.map_err(|error| {
+        if let Some(id) = machine_id_by_name(config, &machine) {
+            registry.record_failure(&id, error_reason(&error.code));
+        }
+        error.code
+    })
 }
 
-pub async fn list_repo_changes(path: String) -> Vec<FileChange> {
-    GitRunner::list_changes(&PathBuf::from(path)).await
+pub async fn list_repo_changes(
+    registry: &Arc<MachineRegistry>,
+    path: String,
+) -> Result<Vec<FileChange>, String> {
+    let key = RepoKey::parse(&path)?;
+    let sources = source_registry(registry);
+    Ok(sources.resolve(&key).list_changes(&key).await)
 }
 
 /// Read-only project inventory for the change viewer (contracts/review-commands C2/C3).
 pub async fn review_project(
+    registry: &Arc<MachineRegistry>,
     request: crate::review::ReviewProjectRequest,
 ) -> Result<crate::review::ProjectComparison, String> {
-    crate::review::review_project(request).await
+    let key = RepoKey::parse(&request.path)?;
+    if key.is_local() {
+        return source_registry(registry)
+            .resolve(&key)
+            .review_project(request)
+            .await
+            .map_err(|error| error.code);
+    }
+    let source = RemoteSource::new(Arc::clone(registry));
+    match source.try_review_project(&request).await {
+        Ok(comparison) => Ok(comparison),
+        Err(error) => Ok(unavailable_remote(&request, &error.code, &key)),
+    }
 }
 
 /// Read-only bounded preview for one file (contracts/review-commands C4/C5).
 pub async fn review_file(
+    registry: &Arc<MachineRegistry>,
     request: crate::review::ReviewFileRequest,
 ) -> Result<crate::review::FilePreview, String> {
-    crate::review::review_file(request).await
+    let key = RepoKey::parse(&request.path)?;
+    if key.is_local() {
+        return source_registry(registry)
+            .resolve(&key)
+            .review_file(request)
+            .await
+            .map_err(|error| error.code);
+    }
+    let source = RemoteSource::new(Arc::clone(registry));
+    source
+        .review_file(request)
+        .await
+        .map_err(|error| error.code)
 }
 
 pub async fn commit_repo_changes(
+    config: &ConfigManager,
+    registry: &Arc<MachineRegistry>,
     path: String,
     message: String,
+    expected_token: Option<String>,
     observer: &dyn GitObserver,
 ) -> OperationResult {
-    GitRunner::commit_changes(&PathBuf::from(path), &message, observer).await
+    let key = match RepoKey::parse(&path) {
+        Ok(key) => key,
+        Err(code) => return failed_operation(&path, &code),
+    };
+    let sources = source_registry(registry);
+    let source = sources.resolve(&key);
+
+    if let Some(expected) = expected_token.as_deref() {
+        match source.state_token(&key).await {
+            Ok(current) if current == expected && !current.is_empty() => {}
+            Ok(_) => {
+                return failed_operation_with(
+                    &path,
+                    "action-refused-stale",
+                    "This project changed after it was shown. Review it again.",
+                )
+            }
+            Err(error) => return failed_operation(&path, &error.code),
+        }
+    }
+    let result = source.commit(&key, &message, observer).await;
+    if key.machine.is_some() && result.outcome == OperationOutcome::Unknown {
+        // Re-read immediately so the row reflects whatever landed (FR-012).
+        let _ = source.state_token(&key).await;
+    }
+    if let Some(id) = key
+        .machine
+        .as_deref()
+        .and_then(|name| machine_id_by_name(config, name))
+    {
+        registry.record_success(&id);
+    }
+    result
 }
 
 /// Rewrites every step of one repository into the run shared by a group action,
@@ -356,35 +459,48 @@ impl GitObserver for RunScopedObserver {
 }
 
 pub async fn execute_group_action(
+    config: &ConfigManager,
+    registry: &Arc<MachineRegistry>,
     repo_paths: Vec<String>,
     action: String,
     concurrency_limit: usize,
+    guards: Vec<ActionGuard>,
     observer: Arc<dyn GitObserver>,
-) -> Result<Vec<OperationResult>, String> {
+) -> Result<GroupActionResult, String> {
     if !matches!(
         action.as_str(),
         "fetch" | "pull" | "push" | "stash" | "stash_pop"
     ) {
         return Err(format!("Unsupported group action: {}", action));
     }
+    let keys = validate_guards(&repo_paths, &guards)?;
+    let sources = source_registry(registry);
+    let refused = re_read_guards(config, registry, &sources, &keys, &guards).await;
+    if !refused.is_empty() {
+        return Ok(GroupActionResult {
+            results: Vec::new(),
+            refused,
+        });
+    }
 
     let limit = concurrency_limit.clamp(1, 32);
     let semaphore = Arc::new(Semaphore::new(limit));
     let run_id = uuid::Uuid::new_v4().to_string();
-    let mut tasks = Vec::with_capacity(repo_paths.len());
-
-    for path in repo_paths {
+    let mut tasks = Vec::with_capacity(keys.len());
+    for key in keys {
         let semaphore = Arc::clone(&semaphore);
-        let action = action.clone();
         let observer = Arc::clone(&observer);
         let run_id = run_id.clone();
+        let action = action.clone();
+        let sources = source_registry(registry);
         tasks.push(tokio::spawn(async move {
             let _permit = semaphore.acquire_owned().await.ok();
             let scoped = RunScopedObserver {
                 inner: observer,
                 run_id,
             };
-            GitRunner::execute_action(&PathBuf::from(path), &action, &scoped).await
+            let source = sources.resolve(&key);
+            source.execute_action(&key, &action, &scoped).await
         }));
     }
 
@@ -394,31 +510,50 @@ pub async fn execute_group_action(
             results.push(result);
         }
     }
-    Ok(results)
+    Ok(GroupActionResult {
+        results,
+        refused: Vec::new(),
+    })
 }
 
 pub async fn switch_group_branch(
+    config: &ConfigManager,
+    registry: &Arc<MachineRegistry>,
     repo_paths: Vec<String>,
     branch: String,
     auto_stash: bool,
+    guards: Vec<ActionGuard>,
     observer: Arc<dyn GitObserver>,
-) -> Result<Vec<OperationResult>, String> {
+) -> Result<GroupActionResult, String> {
+    let keys = validate_guards(&repo_paths, &guards)?;
+    let sources = source_registry(registry);
+    let refused = re_read_guards(config, registry, &sources, &keys, &guards).await;
+    if !refused.is_empty() {
+        return Ok(GroupActionResult {
+            results: Vec::new(),
+            refused,
+        });
+    }
+
     let semaphore = Arc::new(Semaphore::new(6));
     let run_id = uuid::Uuid::new_v4().to_string();
-    let mut tasks = Vec::with_capacity(repo_paths.len());
-
-    for path in repo_paths {
+    let mut tasks = Vec::with_capacity(keys.len());
+    for key in keys {
         let semaphore = Arc::clone(&semaphore);
         let branch = branch.clone();
         let observer = Arc::clone(&observer);
         let run_id = run_id.clone();
+        let sources = source_registry(registry);
         tasks.push(tokio::spawn(async move {
             let _permit = semaphore.acquire_owned().await.ok();
             let scoped = RunScopedObserver {
                 inner: observer,
                 run_id,
             };
-            GitRunner::checkout_branch(&PathBuf::from(path), &branch, auto_stash, &scoped).await
+            let source = sources.resolve(&key);
+            source
+                .checkout_branch(&key, &branch, auto_stash, &scoped)
+                .await
         }));
     }
 
@@ -428,24 +563,33 @@ pub async fn switch_group_branch(
             results.push(result);
         }
     }
-    Ok(results)
+    Ok(GroupActionResult {
+        results,
+        refused: Vec::new(),
+    })
 }
 
-pub async fn list_group_branches(repo_paths: Vec<String>) -> Result<Vec<BranchInfo>, String> {
+pub async fn list_group_branches(
+    registry: &Arc<MachineRegistry>,
+    repo_paths: Vec<String>,
+) -> Result<Vec<BranchInfo>, String> {
     let semaphore = Arc::new(Semaphore::new(INSPECTION_CONCURRENCY));
     let mut tasks = Vec::with_capacity(repo_paths.len());
 
     for path in repo_paths {
         let semaphore = Arc::clone(&semaphore);
+        let registry = Arc::clone(registry);
         tasks.push(tokio::spawn(async move {
             let _permit = semaphore.acquire_owned().await.ok();
-            GitRunner::list_local_branches(&PathBuf::from(path)).await
+            let key = RepoKey::parse(&path).ok()?;
+            let sources = source_registry(&registry);
+            Some(sources.resolve(&key).list_branches(&key).await)
         }));
     }
 
     let mut counts: HashMap<String, usize> = HashMap::new();
     for task in tasks {
-        if let Ok(branches) = task.await {
+        if let Ok(Some(branches)) = task.await {
             for branch in branches {
                 *counts.entry(branch).or_insert(0) += 1;
             }
@@ -461,8 +605,454 @@ pub async fn list_group_branches(repo_paths: Vec<String>) -> Result<Vec<BranchIn
             .cmp(&a.repo_count)
             .then_with(|| a.name.cmp(&b.name))
     });
-
     Ok(branches)
+}
+
+// --- Machine configuration and discovery (specs/006, US1) ---
+
+pub fn get_machines(config: &ConfigManager) -> Result<Vec<Machine>, String> {
+    Ok(config.snapshot()?.machines)
+}
+
+pub async fn add_machine(
+    config: &ConfigManager,
+    registry: &Arc<MachineRegistry>,
+    name: String,
+    target: String,
+    connect_command: Option<String>,
+) -> Result<AppConfig, String> {
+    let machine = {
+        let mut cfg = config.config.lock().map_err(|error| error.to_string())?;
+        machine_config::add_machine_record(&mut cfg, &name, &target, connect_command)?
+    };
+    config.save()?;
+    registry.sync_from_config(&config.snapshot()?);
+    probe_machine(config, registry, &machine.id).await;
+    config.snapshot()
+}
+
+pub async fn update_machine(
+    config: &ConfigManager,
+    registry: &Arc<MachineRegistry>,
+    id: String,
+    name: String,
+    target: String,
+    connect_command: Option<String>,
+) -> Result<AppConfig, String> {
+    {
+        let mut cfg = config.config.lock().map_err(|error| error.to_string())?;
+        machine_config::update_machine_record(&mut cfg, &id, &name, &target, connect_command)?;
+    }
+    config.save()?;
+    registry.sync_from_config(&config.snapshot()?);
+    probe_machine(config, registry, &id).await;
+    config.snapshot()
+}
+
+pub async fn remove_machine(
+    config: &ConfigManager,
+    registry: &Arc<MachineRegistry>,
+    id: String,
+) -> Result<(AppConfig, MachineRemovalReport), String> {
+    let machine = config
+        .snapshot()?
+        .machines
+        .into_iter()
+        .find(|machine| machine.id == id)
+        .ok_or_else(|| "machine-not-found".to_string())?;
+    let report = {
+        let mut cfg = config.config.lock().map_err(|error| error.to_string())?;
+        machine_config::remove_machine_record(&mut cfg, &id)?
+    };
+    config.save()?;
+    registry.sync_from_config(&config.snapshot()?);
+    crate::machines::connection::close_master(&machine);
+    Ok((config.snapshot()?, report))
+}
+
+pub async fn check_machine(
+    config: &ConfigManager,
+    registry: &Arc<MachineRegistry>,
+    id: String,
+) -> Result<MachineStateEvent, String> {
+    let machine = config
+        .snapshot()?
+        .machines
+        .into_iter()
+        .find(|machine| machine.id == id)
+        .ok_or_else(|| "machine-not-found".to_string())?;
+    registry.sync_from_config(&config.snapshot()?);
+    probe_machine(config, registry, &machine.id).await;
+    registry
+        .state_event_for(&id)
+        .ok_or_else(|| "machine-not-found".to_string())
+}
+
+pub async fn discover_machine_repositories(
+    config: &ConfigManager,
+    registry: &Arc<MachineRegistry>,
+    machine_id: String,
+    max_depth: usize,
+    observer: Arc<dyn ScanObserver>,
+) -> Result<Vec<Repository>, String> {
+    let snapshot = config.snapshot()?;
+    let machine = snapshot
+        .machines
+        .iter()
+        .find(|machine| machine.id == machine_id)
+        .cloned()
+        .ok_or_else(|| "machine-not-found".to_string())?;
+    let roots: Vec<String> = snapshot
+        .scan_paths
+        .iter()
+        .filter(|path| path.enabled && path.machine_id.as_deref() == Some(machine.id.as_str()))
+        .map(|path| path.path.clone())
+        .collect();
+    if roots.is_empty() {
+        return Err("machine-has-no-scan-paths".to_string());
+    }
+
+    let run_id = uuid::Uuid::new_v4().to_string();
+    let transport = registry.transport();
+    let discovered = discovery::discover(
+        transport.as_ref(),
+        &machine,
+        &roots,
+        max_depth,
+        &run_id,
+        observer,
+    )
+    .await
+    .map_err(|error| {
+        registry.record_failure(&machine.id, error_reason(&error.code));
+        error.code
+    })?;
+
+    let group_map = config.group_ids_by_path().unwrap_or_default();
+    let now = machine_config::now_ms();
+    {
+        let mut cfg = config.config.lock().map_err(|error| error.to_string())?;
+        if let Some(target) = cfg.machines.iter_mut().find(|m| m.id == machine.id) {
+            for repo in &discovered {
+                if let Some(existing) = target
+                    .repositories
+                    .iter_mut()
+                    .find(|cached| cached.path == repo.path)
+                {
+                    existing.name = repo.name.clone();
+                    existing.kind = repo.kind;
+                    existing.discovered_at = now;
+                } else {
+                    target.repositories.push(CachedRepository {
+                        path: repo.path.clone(),
+                        name: repo.name.clone(),
+                        kind: repo.kind,
+                        discovered_at: now,
+                    });
+                }
+            }
+        }
+    }
+    config.save()?;
+    registry.record_success(&machine.id);
+
+    let mut rows = crate::sources::remote::discovered_rows(&machine, &discovered, |key| {
+        group_map.get(key).cloned().unwrap_or_default()
+    });
+    for row in &mut rows {
+        if let Ok(refreshed) = RemoteSource::new(Arc::clone(registry))
+            .try_refresh(
+                &RepoKey::remote(&machine.name, &row.path_for_machine()),
+                row.group_ids.clone(),
+            )
+            .await
+        {
+            *row = refreshed;
+        }
+    }
+    Ok(rows)
+}
+
+pub fn list_repositories(
+    config: &ConfigManager,
+    registry: &Arc<MachineRegistry>,
+) -> Result<Vec<Repository>, String> {
+    let snapshot = config.snapshot()?;
+    registry.sync_from_config(&snapshot);
+    let group_map = config.group_ids_by_path()?;
+    let mut rows = Vec::new();
+    for machine in &snapshot.machines {
+        for repo in &machine.repositories {
+            let key = RepoKey::remote(&machine.name, &repo.path);
+            rows.push(Repository {
+                id: crate::sources::repository_id(&key.format()),
+                name: repo.name.clone(),
+                path: key.format(),
+                is_accessible: true,
+                state: Default::default(),
+                group_ids: group_map.get(&key.format()).cloned().unwrap_or_default(),
+                kind: repo.kind,
+                machine: Some(machine.name.clone()),
+                machine_id: Some(machine.id.clone()),
+                state_token: String::new(),
+            });
+        }
+    }
+    rows.sort_by_key(|row| row.path.to_lowercase());
+    Ok(rows)
+}
+
+pub fn refresh_all_repositories(
+    config: &ConfigManager,
+    registry: &Arc<MachineRegistry>,
+) -> Result<serde_json::Value, String> {
+    let snapshot = config.snapshot()?;
+    registry.sync_from_config(&snapshot);
+    let machines: Vec<serde_json::Value> = snapshot
+        .machines
+        .iter()
+        .map(|machine| {
+            let state = registry.state_event_for(&machine.id);
+            serde_json::json!({
+                "machineId": machine.id,
+                "name": machine.name,
+                "state": state.as_ref().map(|s| s.state),
+                "repoCount": machine.repositories.len(),
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({
+        "checkedAt": machine_config::now_ms(),
+        "machines": machines,
+    }))
+}
+
+pub fn set_visibility(
+    visibility: &VisibilityRegistry,
+    client_id: String,
+    app_visible: bool,
+    visible_repo_keys: Vec<String>,
+    open_repo_key: Option<String>,
+) {
+    visibility.set(
+        &client_id,
+        app_visible,
+        visible_repo_keys,
+        open_repo_key,
+        machine_config::now_ms(),
+    );
+}
+
+// --- Helpers ---
+
+fn source_registry(registry: &Arc<MachineRegistry>) -> SourceRegistry {
+    SourceRegistry::new(
+        Arc::new(LocalSource::new()),
+        Arc::new(RemoteSource::new(Arc::clone(registry))),
+    )
+}
+
+fn machine_id_by_name(config: &ConfigManager, name: &str) -> Option<String> {
+    config
+        .snapshot()
+        .ok()?
+        .machines
+        .into_iter()
+        .find(|machine| machine_config::fold(&machine.name) == machine_config::fold(name))
+        .map(|machine| machine.id)
+}
+
+fn error_reason(code: &str) -> crate::models::MachineReason {
+    use crate::models::MachineReason;
+    match code {
+        "machine-timeout" => MachineReason::Timeout,
+        "machine-auth-required" => MachineReason::AuthRequired,
+        "machine-host-key-unknown" => MachineReason::HostKeyUnknown,
+        "machine-git-missing" => MachineReason::GitMissing,
+        "machine-folder-unreadable" => MachineReason::FolderUnreadable,
+        _ => MachineReason::Unreachable,
+    }
+}
+
+fn unavailable_remote(
+    request: &crate::review::ReviewProjectRequest,
+    code: &str,
+    key: &RepoKey,
+) -> crate::review::ProjectComparison {
+    crate::review::ProjectComparison {
+        path: request.path.clone(),
+        name: key
+            .path
+            .rsplit('/')
+            .find(|segment| !segment.is_empty())
+            .unwrap_or(&key.path)
+            .to_string(),
+        mode: request.mode,
+        state: crate::review::ProjectState::Unavailable,
+        files: Vec::new(),
+        summary: crate::review::ReviewSummary::default(),
+        saved: None,
+        error: Some(crate::review::ReviewError {
+            code: code.to_string(),
+            detail: None,
+        }),
+        machine: key.machine.clone(),
+        content_token: String::new(),
+    }
+}
+
+fn failed_operation(path: &str, code: &str) -> OperationResult {
+    failed_operation_with(path, code, code)
+}
+
+fn failed_operation_with(path: &str, code: &str, message: &str) -> OperationResult {
+    OperationResult {
+        repo_path: path.to_string(),
+        success: false,
+        output: String::new(),
+        error: Some(message.to_string()),
+        run_id: None,
+        commit_hash: None,
+        outcome: OperationOutcome::Failed,
+        error_code: Some(code.to_string()),
+    }
+}
+
+fn validate_guards(repo_paths: &[String], guards: &[ActionGuard]) -> Result<Vec<RepoKey>, String> {
+    if repo_paths.is_empty() {
+        return Err("action-guard-missing".to_string());
+    }
+    let mut keys = Vec::with_capacity(repo_paths.len());
+    let mut seen = HashSet::new();
+    for path in repo_paths {
+        let key = RepoKey::parse(path)?;
+        if !seen.insert(key.format()) {
+            return Err("action-guard-duplicate".to_string());
+        }
+        keys.push(key);
+    }
+
+    let mut by_key: HashMap<&str, &str> = HashMap::new();
+    for guard in guards {
+        if by_key
+            .insert(guard.repo_key.as_str(), guard.state_token.as_str())
+            .is_some()
+        {
+            return Err("action-guard-duplicate".to_string());
+        }
+    }
+    for key in &keys {
+        let formatted = key.format();
+        if !by_key.contains_key(formatted.as_str()) {
+            return Err("action-guard-missing".to_string());
+        }
+    }
+    if guards.len() != keys.len() {
+        return Err("action-guard-missing".to_string());
+    }
+    Ok(keys)
+}
+
+async fn re_read_guards(
+    config: &ConfigManager,
+    registry: &Arc<MachineRegistry>,
+    sources: &SourceRegistry,
+    keys: &[RepoKey],
+    guards: &[ActionGuard],
+) -> Vec<RefusedRepo> {
+    let expected: HashMap<&str, &str> = guards
+        .iter()
+        .map(|guard| (guard.repo_key.as_str(), guard.state_token.as_str()))
+        .collect();
+    let mut refused = Vec::new();
+    for key in keys {
+        let formatted = key.format();
+        let Some(want) = expected.get(formatted.as_str()) else {
+            refused.push(RefusedRepo {
+                repo_path: formatted,
+                reason: "action-refused-stale".to_string(),
+            });
+            continue;
+        };
+        let source = sources.resolve(key);
+        match source.state_token(key).await {
+            Ok(token) if !token.is_empty() && token == *want => {}
+            Ok(_) => refused.push(RefusedRepo {
+                repo_path: formatted,
+                reason: "action-refused-stale".to_string(),
+            }),
+            Err(error) => {
+                if let Some(name) = key.machine.as_deref() {
+                    if let Some(id) = machine_id_by_name(config, name) {
+                        registry.record_failure(&id, error_reason(&error.code));
+                    }
+                }
+                refused.push(RefusedRepo {
+                    repo_path: formatted,
+                    reason: error.code,
+                });
+            }
+        }
+    }
+    refused
+}
+
+/// Runs one probe (Git version + trivial read) and persists the outcome.
+async fn probe_machine(config: &ConfigManager, registry: &Arc<MachineRegistry>, machine_id: &str) {
+    let Some(machine) = config
+        .snapshot()
+        .ok()
+        .and_then(|cfg| cfg.machines.into_iter().find(|m| m.id == machine_id))
+    else {
+        return;
+    };
+    let transport = registry.transport();
+    let probe = transport
+        .exec(&machine, &scripts::probe_script(), b"")
+        .await;
+    let (success, reason) = match probe {
+        Ok(_) => (true, None),
+        Err(error) => (false, Some(error.reason)),
+    };
+    registry.record_result(machine_id, success, reason, machine_config::now_ms());
+    persist_machine_state(config, registry, machine_id);
+}
+
+fn persist_machine_state(
+    config: &ConfigManager,
+    registry: &Arc<MachineRegistry>,
+    machine_id: &str,
+) {
+    let Some((state, reason, checked, ok)) = registry.persisted_state(machine_id) else {
+        return;
+    };
+    if let Ok(mut cfg) = config.config.lock() {
+        if let Some(machine) = cfg.machines.iter_mut().find(|m| m.id == machine_id) {
+            machine.last_state = state;
+            machine.last_reason = reason;
+            machine.last_checked_at = checked;
+            machine.last_ok_at = ok;
+        }
+    }
+    let _ = config.save();
+}
+
+/// Constructs a transport-backed registry for a process (desktop/web startup).
+pub fn build_machine_registry() -> Arc<MachineRegistry> {
+    Arc::new(MachineRegistry::new(Arc::new(SshTransport)))
+}
+
+trait PathForMachine {
+    fn path_for_machine(&self) -> String;
+}
+
+impl PathForMachine for Repository {
+    fn path_for_machine(&self) -> String {
+        match self.path.split_once(':') {
+            Some((_, path)) => path.to_string(),
+            None => self.path.clone(),
+        }
+    }
 }
 
 #[cfg(test)]

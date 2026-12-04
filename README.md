@@ -125,6 +125,44 @@ kept for the current session only.
 The commands themselves are declared in `src-tauri/macros/git-actions.yaml`, so
 the explanation and the behaviour cannot drift apart.
 
+## Repositories on other computers
+
+RepoMan can show projects that live on other machines in the same list as your
+local ones. A *computer* is just a saved connection address — nothing is
+installed on it, and RepoMan never stores a password, key, or token. Your
+existing SSH access does the work.
+
+- **Add a computer** from the *Computers* section in the sidebar, or the
+  *More Git actions* menu in the toolbar. Give it a short name and the address
+  you already use (an SSH alias, `user@server`, or a custom connection command).
+  The first check runs immediately; an unreachable computer is still saved, and
+  its badge shows the reason and the next step.
+- **Search it** like a local folder. Add the folder on the chosen computer in
+  *Add folder*; the search runs there, and its projects appear with a machine
+  label. Local rows keep the label *This computer*.
+- **Review read-only.** Before/after views, file lists, and saved-state
+  comparisons come from the other computer and never write to its working tree
+  or index.
+- **Freshness.** On-screen projects update within a few seconds, and new files
+  within 15 seconds, without pressing refresh. When the window is hidden,
+  checking pauses. Large computers slow down gracefully and say so.
+- **Unreachable computers do not block the list.** Last-known rows stay visible,
+  the rest of the app keeps working, and checks retry at 2, 5, then 10 minutes.
+  Recovery needs no restart and no re-adding.
+- **Guarded actions.** Pull, push, fetch, stash, and save are offered only for
+  the state you were shown. If any project in a group changed in the meantime,
+  the whole action is refused and the changed names are listed. A dropped
+  connection reports an unknown outcome and refreshes instead of claiming
+  success. AI commit-message suggestions stay local-only; typing a message and
+  saving works on every computer.
+
+In browser mode (`repoman --web`), the server reaches the computers, not the
+browser. The server therefore needs the SSH client and access to the same
+`~/.ssh` configuration.
+
+Requirements on the other computer: a POSIX `sh`, `find`, and `git` 2.15 or
+newer. Requirements on this computer: the OpenSSH client.
+
 ## Requirements
 
 - Rust 1.78+ and Cargo

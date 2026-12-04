@@ -115,6 +115,12 @@ pub struct ProjectComparison {
     pub summary: ReviewSummary,
     pub saved: Option<SavedCommit>,
     pub error: Option<ReviewError>,
+    /// Machine display name; `None` = this computer (specs/006, data-model E8).
+    #[serde(default)]
+    pub machine: Option<String>,
+    /// Bounded diff digest for the open comparison (specs/006, R6).
+    #[serde(default)]
+    pub content_token: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -265,6 +271,8 @@ fn ready_comparison(
         summary,
         saved,
         error: None,
+        machine: None,
+        content_token: String::new(),
     }
 }
 
@@ -281,6 +289,8 @@ fn unreadable_comparison(request: &ReviewProjectRequest) -> ProjectComparison {
             code: "unreadable".to_string(),
             detail: None,
         }),
+        machine: None,
+        content_token: String::new(),
     }
 }
 
@@ -297,6 +307,8 @@ fn unavailable_comparison(request: &ReviewProjectRequest, code: &str) -> Project
             code: code.to_string(),
             detail: None,
         }),
+        machine: None,
+        content_token: String::new(),
     }
 }
 
@@ -312,22 +324,24 @@ fn ensure_repository(path: &str) -> Result<PathBuf, String> {
 pub async fn review_project(request: ReviewProjectRequest) -> Result<ProjectComparison, String> {
     let repo_path = ensure_repository(&request.path)?;
 
-    match request.mode {
+    let mut comparison = match request.mode {
         ReviewMode::Unsaved => match status::unsaved_inventory_checked(&repo_path).await {
-            Some(files) => Ok(ready_comparison(&request, files, None)),
-            None => Ok(unreadable_comparison(&request)),
+            Some(files) => ready_comparison(&request, files, None),
+            None => unreadable_comparison(&request),
         },
         ReviewMode::Save => {
             match saved::resolve_saved(&repo_path, request.commit_hash.as_deref()).await {
                 Ok(resolved) => {
                     let files =
                         status::saved_inventory(&repo_path, &resolved.base, &resolved.target).await;
-                    Ok(ready_comparison(&request, files, Some(resolved.saved)))
+                    ready_comparison(&request, files, Some(resolved.saved))
                 }
-                Err(error) => Ok(unavailable_comparison(&request, error.code())),
+                Err(error) => unavailable_comparison(&request, error.code()),
             }
         }
-    }
+    };
+    comparison.content_token = GitRunner::content_token(&repo_path).await;
+    Ok(comparison)
 }
 
 async fn committed_bytes(repo_path: &Path, rev: &str, path: &str) -> Option<Vec<u8>> {
@@ -581,6 +595,8 @@ mod tests {
             },
             saved: None,
             error: None,
+            machine: None,
+            content_token: String::new(),
         };
         let json = serde_json::to_value(&comparison).unwrap();
         assert_eq!(json["summary"]["fileCount"], 1);

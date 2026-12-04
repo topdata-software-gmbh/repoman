@@ -137,6 +137,7 @@ mod tests {
                 max_depth: 3,
                 enabled: true,
                 exclude_patterns: vec![],
+                machine_id: None,
             });
             cfg.groups.push(RepoGroup {
                 id: "group-1".to_string(),
@@ -181,6 +182,50 @@ mod tests {
         assert!(!snapshot.onboarding.completed);
         assert_eq!(snapshot.onboarding.current_step, 0);
         assert_eq!(snapshot.onboarding.owner_names, Vec::<String>::new());
+        // specs/006 SC-008: pre-feature payloads load with no machines and
+        // defaulted new fields.
+        assert!(snapshot.machines.is_empty());
+    }
+
+    #[test]
+    fn preserves_machines_and_cached_repositories_across_reload() {
+        use crate::models::{CachedRepository, Machine, MachineStateKind, RepoKind};
+        let temp = tempfile::tempdir().unwrap();
+        let config_path = temp.path().join("config.json");
+        fs::write(&config_path, r#"{"scanPaths":[],"groups":[]}"#).unwrap();
+
+        let manager = ConfigManager::from_path(config_path.clone());
+        {
+            let mut cfg = manager.config.lock().unwrap();
+            cfg.machines.push(Machine {
+                id: "m1".into(),
+                name: "build-box".into(),
+                target: "deploy@example.com".into(),
+                connect_command: None,
+                repositories: vec![CachedRepository {
+                    path: "/srv/shops/shop-a".into(),
+                    name: "shop-a".into(),
+                    kind: RepoKind::Plugin,
+                    discovered_at: 42,
+                }],
+                last_state: MachineStateKind::UpToDate,
+                last_checked_at: Some(100),
+                last_ok_at: Some(100),
+                last_reason: None,
+                created_at: 1,
+            });
+        }
+        manager.save().unwrap();
+
+        let reloaded = ConfigManager::from_path(config_path).snapshot().unwrap();
+        assert_eq!(reloaded.machines.len(), 1);
+        assert_eq!(reloaded.machines[0].name, "build-box");
+        assert_eq!(reloaded.machines[0].repositories.len(), 1);
+        assert_eq!(
+            reloaded.machines[0].repositories[0].path,
+            "/srv/shops/shop-a"
+        );
+        assert_eq!(reloaded.machines[0].last_state, MachineStateKind::UpToDate);
     }
 
     #[test]

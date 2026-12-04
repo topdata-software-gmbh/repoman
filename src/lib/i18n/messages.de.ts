@@ -574,4 +574,83 @@ export const de: Record<MessageKey, string> = {
   'validation.nameEveryGroup': 'Gib jeder ausgewählten Gruppe einen Namen.',
   'validation.uniqueGroupNames': 'Gib jeder Gruppe einen anderen Namen.',
   'validation.confirmGroup': 'Bestätige mindestens eine Gruppe, bevor du abschließt.',
+
+  // Machines (specs/006-remote-machines)
+  'machines.title': 'Rechner',
+  'machines.thisComputer': 'Dieser Computer',
+  'machines.add': 'Rechner hinzufügen',
+  'machines.edit': 'Bearbeiten',
+  'machines.remove': 'Entfernen',
+  'machines.name': 'Name',
+  'machines.nameHint': 'Ein kurzer Name, zum Beispiel "build-box".',
+  'machines.target': 'Adresse',
+  'machines.targetHint': 'Der Name aus deinen SSH-Einstellungen oder benutzer@server.',
+  'machines.connectCommand': 'Verbindungsbefehl (optional)',
+  'machines.connectHint':
+    'Verwende {target} für die Adresse und {socket} für den Verbindungs-Socket.',
+  'machines.checkNow': 'Jetzt prüfen',
+  'machines.searchThisComputer': 'Diesen Rechner durchsuchen',
+  'machines.none': 'Noch keine Rechner hinzugefügt',
+  'machines.noneHint': 'Füge einen Rechner hinzu, um seine Projekte neben deinen lokalen zu sehen.',
+  'machines.addHint': 'Auf dem anderen Rechner wird nichts installiert.',
+  'machines.removeConfirm':
+    '"{name}" entfernen? Seine Projekte verschwinden aus dieser Liste. Auf dem Rechner selbst ändert sich nichts.',
+  'machines.removeSummary': '{repositories} Projekte und {scanPaths} Ordner wurden entfernt.',
+  'machines.affectedGroups': 'Geänderte Gruppen: {groups}.',
+  'machines.duplicate': 'Ein Rechner mit diesem Namen existiert bereits.',
+  'machines.invalidName': 'Verwende 1 bis 64 Zeichen, ohne Doppelpunkt oder führenden Schrägstrich.',
+  'machines.invalidTarget': 'Gib eine Adresse ohne führenden Bindestrich ein.',
+  'machines.invalidCommand': 'Dieser Verbindungsbefehl kann nicht gelesen werden.',
+  'machines.ready': 'Bereit',
+  'machines.probing': 'Verbindung wird geprüft…',
+  'machines.aiLocalOnly': 'Vorschläge gibt es nur für lokale Computer.',
+  'machines.repositories': '{count} Projekte',
+  'machines.scanPathMachine': 'Rechner',
+  'machines.remoteFolderHint': 'Der Ordner wird beim Suchen auf dem gewählten Rechner geprüft.',
+
+  // Machine state
+  'machineState.upToDate': 'Aktuell',
+  'machineState.outOfDate': 'Zuletzt geprüft',
+  'machineState.needsLogin': 'Anmeldung nötig',
+  'machineState.reason.unreachable': 'Nicht erreichbar',
+  'machineState.reason.timeout': 'Hat zu lange gedauert',
+  'machineState.reason.authRequired': 'Anmeldung nötig',
+  'machineState.reason.hostKeyUnknown': 'Identität des Rechners geändert',
+  'machineState.reason.gitMissing': 'Git fehlt',
+  'machineState.reason.folderUnreadable': 'Ordner nicht lesbar',
+  'machineState.reason.neverChecked': 'Noch nicht geprüft',
+  'machineState.action.signIn': 'Öffne ein Terminal und führe einmal ssh {target} aus.',
+  'machineState.action.installGit': 'Installiere Git auf dem Rechner und prüfe erneut.',
+  'machineState.action.checkFolder': 'Prüfe den Ordner auf dem Rechner.',
+  'machineState.action.retry': 'Die Prüfung wird automatisch wiederholt.',
+  'machineState.action.check': 'Erneut prüfen.',
+  'machineState.lastChecked': 'Zuletzt geprüft {time}',
+  'machineState.lastOk': 'Zuletzt erfolgreich geprüft {time}',
+  'machineState.never': 'nie',
+  'machineState.checksSlowed': 'Dieser Rechner hat viele Projekte, daher dauern Prüfungen länger.',
+  'machineState.retryIn': 'Nächster Versuch in {time}',
+
+  // Freshness
+  'freshness.within': 'Änderungen erscheinen innerhalb weniger Sekunden.',
+  'freshness.updatedAutomatically': 'Automatisch aktualisiert',
+  'freshness.outOfDate': 'Diese Ansicht ist veraltet',
+  'freshness.newFilesWindow': 'Neue Dateien erscheinen innerhalb von 15 Sekunden.',
+
+  // Action guards
+  'actions.refusedStale': 'Nichts wurde geändert — {names} haben sich inzwischen geändert.',
+  'actions.outcomeUnknown':
+    'Ob die Aktion abgeschlossen wurde, ist unklar. Das Projekt wurde neu geladen.',
+  'actions.guardMissing':
+    'Diese Aktion braucht einen frischen Stand. Aktualisiere die Projekte und versuche es erneut.',
+
+  // Filters and table
+  'filters.machine': 'Rechner',
+  'filters.allMachines': 'Alle Rechner',
+  'filters.localMachine': 'Dieser Computer',
+  'filter.byMachine': 'Nach Rechner',
+  'filter.byName': 'Nach Name',
+  'table.machine': 'Rechner',
+  'table.machineUnavailable': 'Nicht erreichbar — {action}',
+  'toolbar.refreshMachine': 'Einen Rechner prüfen',
+  'toolbar.refreshAll': 'Alles prüfen',
 };

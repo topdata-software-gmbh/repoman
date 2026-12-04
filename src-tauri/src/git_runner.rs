@@ -1,6 +1,6 @@
 use crate::git_log::{GitObserver, GitStepEvent, GitStepStatus, RunContext};
 use crate::macros::{self, Guard, GuardState, MacroContext, Require};
-use crate::models::{FileChange, GitRepoState, OperationResult, RemoteInfo};
+use crate::models::{FileChange, GitRepoState, OperationResult};
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use tokio::process::Command;
@@ -57,7 +57,13 @@ impl GitRunner {
     pub async fn status_porcelain_z(repo_path: &Path) -> Option<Vec<u8>> {
         Self::run_git_bytes(
             repo_path,
-            &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+            &[
+                "--no-optional-locks",
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+            ],
         )
         .await
     }
@@ -205,40 +211,77 @@ impl GitRunner {
     }
 
     pub async fn get_repo_state(repo_path: &Path) -> GitRepoState {
-        let (raw_branch, (modified, untracked, staged, conflicts), (hash, message), remotes) = tokio::join!(
-            Self::get_current_branch(repo_path),
-            Self::parse_status(repo_path),
-            Self::get_head_commit(repo_path),
-            Self::get_remotes(repo_path),
-        );
-
+        let raw_branch = Self::get_current_branch(repo_path).await;
         let is_detached_head = raw_branch == "HEAD" || raw_branch.is_empty();
-        let current_branch = if is_detached_head {
-            "HEAD (detached)".to_string()
+        let branch_for_upstream = if is_detached_head {
+            "HEAD".to_string()
         } else {
-            raw_branch
+            raw_branch.clone()
         };
         let (ahead, behind) = if is_detached_head {
             (0, 0)
         } else {
-            Self::get_ahead_behind(repo_path, &current_branch).await
+            Self::get_ahead_behind(repo_path, &branch_for_upstream).await
         };
 
-        GitRepoState {
-            current_branch,
-            is_detached_head,
-            head_commit_hash: hash,
-            head_commit_message: message,
-            is_clean: modified == 0 && untracked == 0 && staged == 0 && !conflicts,
-            ahead_count: ahead,
-            behind_count: behind,
-            modified_files: modified,
-            untracked_files: untracked,
-            staged_files: staged,
-            has_conflicts: conflicts,
-            operation_state: Self::detect_operation_state(repo_path),
+        let status = Self::run_git_bytes(
+            repo_path,
+            &["--no-optional-locks", "status", "--porcelain=v1"],
+        )
+        .await
+        .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
+        .unwrap_or_default();
+        let head_log = Self::run_git_stdout(repo_path, &["log", "-1", "--format=%h%x09%s"])
+            .await
+            .unwrap_or_default();
+        let remotes = Self::run_git_stdout(repo_path, &["remote", "-v"])
+            .await
+            .unwrap_or_default();
+
+        crate::sources::build_repo_state(&crate::sources::RawRepoState {
+            branch: raw_branch,
+            status,
+            head_log,
             remotes,
-        }
+            ahead,
+            behind,
+            operation: Self::detect_operation_state(repo_path),
+        })
+    }
+
+    /// Guard token over HEAD + branch + index + tracked status (specs/006, R6).
+    pub async fn state_token(repo_path: &Path) -> String {
+        let (head, branch, index, status) = tokio::join!(
+            Self::rev_parse_head(repo_path),
+            Self::run_git_bytes(repo_path, &["rev-parse", "--abbrev-ref", "HEAD"]),
+            Self::run_git_bytes(repo_path, &["ls-files", "-s", "-z"]),
+            Self::run_git_bytes(repo_path, &["status", "--porcelain=v1", "-uno", "-z"]),
+        );
+        crate::sources::compute_state_token(
+            head.as_deref().unwrap_or_default().trim().as_bytes(),
+            branch
+                .as_deref()
+                .map(|bytes| String::from_utf8_lossy(bytes).trim().to_string())
+                .unwrap_or_default()
+                .as_bytes(),
+            index.as_deref().unwrap_or_default(),
+            status.as_deref().unwrap_or_default(),
+        )
+    }
+
+    /// Bounded content digest for the open comparison (specs/006, R6).
+    pub async fn content_token(repo_path: &Path) -> String {
+        let diff = Self::run_git_cmd(
+            repo_path,
+            &["diff", "--no-ext-diff", "--no-textconv", "HEAD"],
+        )
+        .await;
+        let mut bytes = match diff {
+            Ok(out) if out.status.success() => out.stdout,
+            _ => Vec::new(),
+        };
+        bytes.truncate(1024 * 1024);
+        crate::sources::hash_bytes(&bytes)
     }
 
     async fn get_current_branch(path: &Path) -> String {
@@ -277,69 +320,6 @@ impl GitRunner {
             }
         }
         (0, 0)
-    }
-
-    async fn parse_status(path: &Path) -> (usize, usize, usize, bool) {
-        let mut modified = 0;
-        let mut untracked = 0;
-        let mut staged = 0;
-        let mut has_conflicts = false;
-
-        if let Ok(out) = Self::run_git_cmd(path, &["status", "--porcelain=v1"]).await {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            for line in stdout.lines() {
-                if line.len() < 2 {
-                    continue;
-                }
-                let bytes = line.as_bytes();
-                let x = bytes[0] as char;
-                let y = bytes[1] as char;
-
-                if x == 'U' || y == 'U' || (x == 'A' && y == 'A') || (x == 'D' && y == 'D') {
-                    has_conflicts = true;
-                }
-                if x == '?' && y == '?' {
-                    untracked += 1;
-                } else {
-                    if x != ' ' && x != '?' {
-                        staged += 1;
-                    }
-                    if y != ' ' && y != '?' {
-                        modified += 1;
-                    }
-                }
-            }
-        }
-        (modified, untracked, staged, has_conflicts)
-    }
-
-    async fn get_head_commit(path: &Path) -> (String, String) {
-        if let Some(output) = Self::run_git_stdout(path, &["log", "-1", "--format=%h%x09%s"]).await
-        {
-            let mut parts = output.splitn(2, '\t');
-            let hash = parts.next().unwrap_or("").to_string();
-            let message = parts.next().unwrap_or("").to_string();
-            return (hash, message);
-        }
-        (String::new(), String::new())
-    }
-
-    async fn get_remotes(path: &Path) -> Vec<RemoteInfo> {
-        let mut list = Vec::new();
-        if let Some(output) = Self::run_git_stdout(path, &["remote", "-v"]).await {
-            for line in output.lines() {
-                if line.ends_with("(fetch)") {
-                    let parts: Vec<&str> = line.split_whitespace().collect();
-                    if parts.len() >= 2 {
-                        list.push(RemoteInfo {
-                            name: parts[0].to_string(),
-                            url: parts[1].to_string(),
-                        });
-                    }
-                }
-            }
-        }
-        list
     }
 
     fn detect_operation_state(path: &Path) -> String {
@@ -634,6 +614,8 @@ impl GitRunner {
                 error: None,
                 run_id: Some(run_id),
                 commit_hash: None,
+                outcome: crate::models::OperationOutcome::Success,
+                error_code: None,
             },
         }
     }
@@ -711,6 +693,8 @@ impl GitRunner {
                 error: None,
                 run_id: None,
                 commit_hash: None,
+                outcome: crate::models::OperationOutcome::Success,
+                error_code: None,
             };
         }
 
@@ -811,6 +795,8 @@ fn failure_result(repo_path: &Path, error: impl Into<String>, output: String) ->
         error: Some(error.into()),
         run_id: None,
         commit_hash: None,
+        outcome: crate::models::OperationOutcome::Failed,
+        error_code: None,
     }
 }
 

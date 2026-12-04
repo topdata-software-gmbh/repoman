@@ -1,14 +1,20 @@
 import type {
+  ActionGuard,
   AppConfig,
   BranchInfo,
   CommitGenEvent,
   FileChange,
   FilePreview,
   GitStepEvent,
+  GroupActionResult,
+  Machine,
+  MachineRemovalReport,
+  MachineStateEvent,
   OnboardingState,
   OperationResult,
   ProjectComparison,
   RepoGroup,
+  ReposRefreshedEvent,
   Repository,
   ReviewFileRequest,
   ReviewProjectRequest,
@@ -193,13 +199,20 @@ export const backend = {
     );
   },
 
-  commitRepoChanges(path: string, message: string): Promise<OperationResult> {
+  commitRepoChanges(
+    path: string,
+    message: string,
+    expectedStateToken?: string | null,
+  ): Promise<OperationResult> {
+    const payload = expectedStateToken
+      ? { path, message, expectedStateToken }
+      : { path, message };
     return request<OperationResult>(
       'commit_repo_changes',
-      { path, message },
+      payload,
       'POST',
       '/api/repositories/commit',
-      { path, message },
+      payload,
     );
   },
 
@@ -207,13 +220,15 @@ export const backend = {
     repoPaths: string[],
     action: string,
     concurrencyLimit: number,
-  ): Promise<OperationResult[]> {
-    return request<OperationResult[]>(
+    guards: ActionGuard[] = [],
+  ): Promise<GroupActionResult> {
+    const payload = { repoPaths, action, concurrencyLimit, guards };
+    return request<GroupActionResult>(
       'execute_group_action',
-      { repoPaths, action, concurrencyLimit },
+      payload,
       'POST',
       '/api/repositories/actions',
-      { repoPaths, action, concurrencyLimit },
+      payload,
     );
   },
 
@@ -221,13 +236,15 @@ export const backend = {
     repoPaths: string[],
     branch: string,
     autoStash: boolean,
-  ): Promise<OperationResult[]> {
-    return request<OperationResult[]>(
+    guards: ActionGuard[] = [],
+  ): Promise<GroupActionResult> {
+    const payload = { repoPaths, branch, autoStash, guards };
+    return request<GroupActionResult>(
       'switch_group_branch',
-      { repoPaths, branch, autoStash },
+      payload,
       'POST',
       '/api/repositories/switch-branch',
-      { repoPaths, branch, autoStash },
+      payload,
     );
   },
 
@@ -251,6 +268,88 @@ export const backend = {
       { repoPaths },
     );
   },
+
+  // --- Remote machines (specs/006) ---
+
+  getMachines(): Promise<Machine[]> {
+    return request<Machine[]>('get_machines', {}, 'GET', '/api/machines');
+  },
+
+  addMachine(
+    name: string,
+    target: string,
+    connectCommand: string | null,
+  ): Promise<AppConfig> {
+    return request<AppConfig>(
+      'add_machine',
+      { name, target, connectCommand },
+      'POST',
+      '/api/machines',
+      { name, target, connectCommand },
+    );
+  },
+
+  updateMachine(
+    id: string,
+    name: string,
+    target: string,
+    connectCommand: string | null,
+  ): Promise<AppConfig> {
+    return request<AppConfig>(
+      'update_machine',
+      { id, name, target, connectCommand },
+      'PUT',
+      `/api/machines/${encodeURIComponent(id)}`,
+      { name, target, connectCommand },
+    );
+  },
+
+  removeMachine(id: string): Promise<{ config: AppConfig; report: MachineRemovalReport }> {
+    return request<{ config: AppConfig; report: MachineRemovalReport }>(
+      'remove_machine',
+      { id },
+      'DELETE',
+      `/api/machines/${encodeURIComponent(id)}`,
+    );
+  },
+
+  checkMachine(id: string): Promise<MachineStateEvent> {
+    return request<MachineStateEvent>(
+      'check_machine',
+      { id },
+      'POST',
+      `/api/machines/${encodeURIComponent(id)}/check`,
+    );
+  },
+
+  discoverMachineRepositories(machineId: string, maxDepth: number): Promise<Repository[]> {
+    return request<Repository[]>(
+      'discover_machine_repositories',
+      { machineId, maxDepth },
+      'POST',
+      `/api/machines/${encodeURIComponent(machineId)}/discover`,
+      { maxDepth },
+    );
+  },
+
+  listRepositories(): Promise<Repository[]> {
+    return request<Repository[]>('list_repositories', {}, 'GET', '/api/repositories');
+  },
+
+  setVisibility(payload: {
+    clientId: string;
+    appVisible: boolean;
+    visibleRepoKeys: string[];
+    openRepoKey: string | null;
+  }): Promise<void> {
+    return request<void>(
+      'set_visibility',
+      { ...payload },
+      'POST',
+      '/api/visibility',
+      payload,
+    );
+  },
 };
 
 export interface AppEventHandlers {
@@ -258,6 +357,8 @@ export interface AppEventHandlers {
   onGitStep?: (step: GitStepEvent) => void;
   onScanProgress?: (event: ScanProgressEvent) => void;
   onCommitGen?: (event: CommitGenEvent) => void;
+  onReposRefreshed?: (event: ReposRefreshedEvent) => void;
+  onMachineState?: (event: MachineStateEvent) => void;
 }
 
 export async function subscribeToEvents(handlers: AppEventHandlers): Promise<() => void> {
@@ -270,6 +371,12 @@ export async function subscribeToEvents(handlers: AppEventHandlers): Promise<() 
         handlers.onScanProgress?.(event.payload),
       ),
       listen<CommitGenEvent>('commitgen:repo', (event) => handlers.onCommitGen?.(event.payload)),
+      listen<ReposRefreshedEvent>('repos:refreshed', (event) =>
+        handlers.onReposRefreshed?.(event.payload),
+      ),
+      listen<MachineStateEvent>('machine:state', (event) =>
+        handlers.onMachineState?.(event.payload),
+      ),
     ]);
     return () => unlisten.forEach((stop) => stop());
   }
@@ -282,35 +389,34 @@ export async function subscribeToEvents(handlers: AppEventHandlers): Promise<() 
   const repoHandler = (event: Event) => {
     handlers.onRepoChanged?.((event as MessageEvent<string>).data);
   };
-  const stepHandler = (event: Event) => {
-    try {
-      handlers.onGitStep?.(JSON.parse((event as MessageEvent<string>).data) as GitStepEvent);
-    } catch {
-      // A malformed frame must never break the live view.
-    }
-  };
-  const scanHandler = (event: Event) => {
-    try {
-      handlers.onScanProgress?.(
-        JSON.parse((event as MessageEvent<string>).data) as ScanProgressEvent,
-      );
-    } catch {
-      // A malformed frame must never break the live view.
-    }
-  };
-  const commitGenHandler = (event: Event) => {
-    try {
-      handlers.onCommitGen?.(
-        JSON.parse((event as MessageEvent<string>).data) as CommitGenEvent,
-      );
-    } catch {
-      // A malformed frame must never break the live view.
-    }
-  };
+  const jsonHandler =
+    <T>(handler?: (payload: T) => void) =>
+    (event: Event) => {
+      try {
+        handler?.(JSON.parse((event as MessageEvent<string>).data) as T);
+      } catch {
+        // A malformed frame must never break the live view.
+      }
+    };
+  const stepHandler = jsonHandler<GitStepEvent>((payload) => handlers.onGitStep?.(payload));
+  const scanHandler = jsonHandler<ScanProgressEvent>((payload) =>
+    handlers.onScanProgress?.(payload),
+  );
+  const commitGenHandler = jsonHandler<CommitGenEvent>((payload) =>
+    handlers.onCommitGen?.(payload),
+  );
+  const refreshedHandler = jsonHandler<ReposRefreshedEvent>((payload) =>
+    handlers.onReposRefreshed?.(payload),
+  );
+  const machineStateHandler = jsonHandler<MachineStateEvent>((payload) =>
+    handlers.onMachineState?.(payload),
+  );
   source.addEventListener('repo-fs-changed', repoHandler as EventListener);
   source.addEventListener('git-step', stepHandler as EventListener);
   source.addEventListener('scan-progress', scanHandler as EventListener);
   source.addEventListener('commitgen-repo', commitGenHandler as EventListener);
+  source.addEventListener('repos-refreshed', refreshedHandler as EventListener);
+  source.addEventListener('machine-state', machineStateHandler as EventListener);
 
   return () => source.close();
 }

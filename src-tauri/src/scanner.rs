@@ -67,6 +67,9 @@ pub struct ScanProgressEvent {
     pub found_count: Option<usize>,
     pub elapsed_ms: Option<u64>,
     pub error: Option<String>,
+    /// Machine display name for a remote discovery run; `None` = this computer.
+    #[serde(default)]
+    pub machine: Option<String>,
 }
 
 impl ScanProgressEvent {
@@ -84,7 +87,14 @@ impl ScanProgressEvent {
             found_count: None,
             elapsed_ms: None,
             error: None,
+            machine: None,
         }
+    }
+
+    /// Tags an event with the machine that produced it (remote discovery).
+    pub fn in_machine(mut self, machine: Option<&str>) -> Self {
+        self.machine = machine.map(str::to_string);
+        self
     }
 
     pub fn started(run_id: &str, roots: Vec<String>, started_at: u64) -> Self {
@@ -354,11 +364,15 @@ impl RepoScanner {
                 state: GitRepoState::default(),
                 group_ids,
                 kind: RepoKind::Other,
+                machine: None,
+                machine_id: None,
+                state_token: String::new(),
             };
         }
 
         let state = GitRunner::get_repo_state(repo_path).await;
         let kind = detect_repository_kind(repo_path);
+        let state_token = GitRunner::state_token(repo_path).await;
 
         Repository {
             id,
@@ -368,6 +382,9 @@ impl RepoScanner {
             state,
             group_ids,
             kind,
+            machine: None,
+            machine_id: None,
+            state_token,
         }
     }
 }

@@ -74,6 +74,18 @@ export function errorLabelKey(code: string | null | undefined): MessageKey {
       return 'review.error.headNotFound';
     case 'not-a-repository':
       return 'review.error.notRepository';
+    case 'machine-unreachable':
+      return 'machineState.reason.unreachable';
+    case 'machine-auth-required':
+      return 'machineState.reason.authRequired';
+    case 'machine-host-key-unknown':
+      return 'machineState.reason.hostKeyUnknown';
+    case 'machine-timeout':
+      return 'machineState.reason.timeout';
+    case 'machine-git-missing':
+      return 'machineState.reason.gitMissing';
+    case 'machine-folder-unreadable':
+      return 'machineState.reason.folderUnreadable';
     default:
       return 'review.error.generic';
   }

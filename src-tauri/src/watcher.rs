@@ -33,6 +33,11 @@ impl EventBus {
     pub fn publish_fs_changed(&self, repo_path: String) {
         let _ = self.sender.send(AppEvent::FsChanged(repo_path));
     }
+
+    /// Publishes one typed event to every transport subscriber.
+    pub fn publish(&self, event: AppEvent) {
+        let _ = self.sender.send(event);
+    }
 }
 
 impl GitObserver for EventBus {

@@ -14,11 +14,13 @@ import {
   countByStatus,
   emptyAllReposFilters,
   filterAllRepos,
+  sortAllRepos,
   type AllReposFilters,
   type RepoStatusFilter,
 } from '../lib/repoFilters';
 import { branchLabel, statusBadges } from '../lib/repoStatus';
 import type {
+  ActionGuard,
   AiSettings,
   AppConfig,
   BranchInfo,
@@ -27,12 +29,17 @@ import type {
   DisplayMode,
   FilePreview,
   GitStepEvent,
+  GroupActionResult,
   GroupingStyle,
+  Machine,
+  MachineState,
+  MachineStateEvent,
   OnboardingState,
   OperationResult,
   ProjectComparison,
   RepoDraftRow,
   RepoGroup,
+  ReposRefreshedEvent,
   Repository,
   ReviewMode,
   ReviewOrigin,
@@ -42,6 +49,7 @@ import type {
   ScanPath,
   ScanProgressEvent,
 } from '../types/domain';
+import { machineDisplayName } from '../lib/machines';
 
 export type ToastKind = 'success' | 'error' | 'info';
 
@@ -133,6 +141,9 @@ export const useRepoStore = defineStore('repo', () => {
     onboarding: defaultOnboardingState(),
   });
   const repositories = ref<Repository[]>([]);
+  const machines = ref<Machine[]>([]);
+  const machineStates = ref<Map<string, MachineState>>(new Map());
+  const machinesModalOpen = ref(false);
   const selectedGroupId = ref<string>('all');
   const isLoading = ref(false);
   const isScanning = ref(false);
@@ -162,8 +173,19 @@ export const useRepoStore = defineStore('repo', () => {
   const onboardingGroups = ref<Array<SuggestedGroup & { included: boolean }>>([]);
   const onboardingPendingGroups = ref<RepoGroup[]>([]);
   const allReposFilters = ref<AllReposFilters>(emptyAllReposFilters());
+  const allReposSort = ref<'machine' | 'name'>('machine');
   const gitSteps = ref<GitStepEvent[]>([]);
   const gitLogOpen = ref(false);
+
+  // --- Session-only visibility + live updates (specs/006, E10) ---
+  const visibilityClientId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  const appVisible = ref(
+    typeof document === 'undefined' ? true : document.visibilityState === 'visible',
+  );
+  const visibleRepoKeys = ref<Set<string>>(new Set());
+  const openRepoKey = ref<string | null>(null);
+  let visibilityTimer: ReturnType<typeof setTimeout> | null = null;
+  let leaseTimer: ReturnType<typeof setInterval> | null = null;
 
   // --- Session-only read-only review viewer (specs/004, data-model E1/E6) ---
   const reviewOpen = ref(false);
@@ -255,6 +277,7 @@ export const useRepoStore = defineStore('repo', () => {
     reviewDisplayMode.value = 'sideBySide';
     resetReviewCaches();
     reviewLoadingFile.value = false;
+    setOpenRepoKey(projects[0].path);
     void loadReviewProject(projects[0].path);
   }
 
@@ -288,6 +311,7 @@ export const useRepoStore = defineStore('repo', () => {
     reviewLoadingProject.value = false;
     reviewLoadingFile.value = false;
     resetReviewCaches();
+    setOpenRepoKey(null);
     // `reviewSaveRefs` intentionally survives: the activity log survives too.
   }
 
@@ -415,6 +439,7 @@ export const useRepoStore = defineStore('repo', () => {
     if (index < 0 || index >= reviewProjects.value.length) return;
     reviewActiveIndex.value = index;
     const project = reviewProjects.value[index];
+    setOpenRepoKey(project.path);
     const selected = reviewSelectedFileByProject.value.get(project.path) ?? null;
     void loadReviewProject(project.path).then(() => {
       if (selected && reviewComparisons.value.get(project.path)) {
@@ -454,6 +479,73 @@ export const useRepoStore = defineStore('repo', () => {
     const next = new Set(reviewStaleProjects.value);
     next.add(path);
     reviewStaleProjects.value = next;
+    void refreshOpenComparison(path);
+  }
+
+  const reviewRefreshing = new Set<string>();
+
+  /**
+   * Re-fetches the comparison and the selected preview, then swaps both at once
+   * so the viewer never shows mixed old/new content (US2-AC4, R9).
+   */
+  async function refreshOpenComparison(path: string): Promise<void> {
+    if (reviewRefreshing.has(path)) return;
+    if (!reviewProjects.value.some((project) => project.path === path)) return;
+    reviewRefreshing.add(path);
+    const request: ReviewProjectRequest = {
+      path,
+      mode: reviewMode.value,
+      ...(reviewCommitHash.value ? { commitHash: reviewCommitHash.value } : {}),
+    };
+    try {
+      const comparison = await backend.reviewProject(request);
+      const selected = reviewSelectedFileByProject.value.get(path) ?? null;
+      const nextFile = comparison.files.some((entry) => entry.path === selected)
+        ? selected
+        : (comparison.files[0]?.path ?? null);
+
+      let preview: FilePreview | null = null;
+      if (nextFile) {
+        const entry = comparison.files.find((file) => file.path === nextFile);
+        try {
+          preview = await backend.reviewFile({
+            path,
+            mode: reviewMode.value,
+            ...(reviewCommitHash.value ? { commitHash: reviewCommitHash.value } : {}),
+            filePath: nextFile,
+            oldPath: entry?.oldPath ?? null,
+          });
+        } catch {
+          preview = null;
+        }
+      }
+
+      // Atomic swap: comparison, selection and preview together.
+      reviewComparisons.value = setReviewMapEntry(
+        reviewComparisons.value,
+        path,
+        comparison,
+      );
+      reviewSelectedFileByProject.value = setReviewMapEntry(
+        reviewSelectedFileByProject.value,
+        path,
+        nextFile,
+      );
+      if (nextFile && preview) {
+        reviewPreviews.value = setReviewMapEntry(
+          reviewPreviews.value,
+          previewKey(path, nextFile),
+          preview,
+        );
+      }
+      reviewStaleProjects.value = new Set(
+        [...reviewStaleProjects.value].filter((stale) => stale !== path),
+      );
+    } catch {
+      // Keep the stale marker and the plain next action (R9).
+    } finally {
+      reviewRefreshing.delete(path);
+    }
   }
 
   function saveRefFor(runId: string): SaveRef | null {
@@ -628,7 +720,10 @@ export const useRepoStore = defineStore('repo', () => {
   );
 
   const allReposFiltered = computed(() =>
-    filterAllRepos(repositories.value, allReposFilters.value, config.value.groups),
+    sortAllRepos(
+      filterAllRepos(repositories.value, allReposFilters.value, config.value.groups),
+      allReposSort.value,
+    ),
   );
 
   const allReposBase = computed(() =>
@@ -870,10 +965,271 @@ export const useRepoStore = defineStore('repo', () => {
     );
   }
 
+  // --- Remote machines and live rows (specs/006) ---
+
+  function machineLabel(repo: Repository): string {
+    return machineDisplayName(repo, t('machines.thisComputer'));
+  }
+
+  function mergeRepoRows(primary: Repository[], secondary: Repository[]): Repository[] {
+    const byKey = new Map<string, Repository>();
+    for (const row of [...primary, ...secondary]) {
+      byKey.set(row.path, row);
+    }
+    return [...byKey.values()].sort((a, b) => a.path.localeCompare(b.path));
+  }
+
+  function pruneMachineRows(): void {
+    const known = new Set(machines.value.map((machine) => machine.id));
+    repositories.value = repositories.value.filter(
+      (repo) => !repo.machineId || known.has(repo.machineId),
+    );
+  }
+
+  async function loadMachines(): Promise<void> {
+    try {
+      const loaded = await backend.getMachines();
+      machines.value = loaded;
+      if (!loaded.length && config.value.machines?.length) {
+        machines.value = config.value.machines;
+      }
+      for (const machine of machines.value) {
+        if (!machineStates.value.has(machine.id)) {
+          machineStates.value = new Map(machineStates.value).set(machine.id, {
+            state: machine.lastState,
+            reason: machine.lastReason,
+            lastCheckedAt: machine.lastCheckedAt,
+            lastOkAt: machine.lastOkAt,
+            nextRetryAt: null,
+            checksSlowed: false,
+          });
+        }
+      }
+    } catch {
+      machines.value = config.value.machines ?? [];
+    }
+  }
+
+  async function loadRemoteRepositories(): Promise<void> {
+    try {
+      const remote = await backend.listRepositories();
+      const known = new Set(machines.value.map((machine) => machine.id));
+      const filtered = remote.filter((repo) => repo.machineId && known.has(repo.machineId));
+      const local = repositories.value.filter((repo) => !repo.machineId);
+      repositories.value = mergeRepoRows(local, filtered);
+      writeRepositoryCache(repositories.value);
+    } catch {
+      /* Startup renders the cached local rows; remote rows arrive on the next check. */
+    }
+  }
+
+  function applyLocalRows(found: Repository[]): void {
+    const remote = repositories.value.filter((repo) => repo.machineId);
+    repositories.value = mergeRepoRows(found, remote);
+  }
+
+  async function addMachine(
+    name: string,
+    target: string,
+    connectCommand: string | null,
+  ): Promise<boolean> {
+    try {
+      config.value = await backend.addMachine(name, target, connectCommand);
+      machines.value = config.value.machines ?? [];
+      await loadMachines();
+      return true;
+    } catch (error) {
+      showToast('error', t('machines.add'), String(error));
+      return false;
+    }
+  }
+
+  async function updateMachine(
+    id: string,
+    name: string,
+    target: string,
+    connectCommand: string | null,
+  ): Promise<boolean> {
+    try {
+      config.value = await backend.updateMachine(id, name, target, connectCommand);
+      machines.value = config.value.machines ?? [];
+      await loadMachines();
+      // A rename changes every key: reload the cached remote rows.
+      await loadRemoteRepositories();
+      return true;
+    } catch (error) {
+      showToast('error', t('machines.edit'), String(error));
+      return false;
+    }
+  }
+
+  async function removeMachine(id: string): Promise<void> {
+    try {
+      const { config: nextConfig, report } = await backend.removeMachine(id);
+      config.value = nextConfig;
+      machines.value = nextConfig.machines ?? [];
+      machineStates.value = new Map(
+        [...machineStates.value].filter(([machineId]) => machineId !== id),
+      );
+      pruneMachineRows();
+      writeRepositoryCache(repositories.value);
+      showToast(
+        'info',
+        t('machines.remove'),
+        t('machines.removeSummary', {
+          repositories: report.removedRepositories,
+          scanPaths: report.removedScanPaths,
+        }),
+      );
+    } catch (error) {
+      showToast('error', t('machines.remove'), String(error));
+    }
+  }
+
+  async function checkMachine(id: string): Promise<void> {
+    try {
+      const event = await backend.checkMachine(id);
+      applyMachineState(event);
+    } catch (error) {
+      showToast('error', t('machines.checkNow'), String(error));
+    }
+  }
+
+  async function discoverMachineRepositories(machineId: string): Promise<void> {
+    const scanPath = config.value.scanPaths.find(
+      (candidate) => candidate.machineId === machineId && candidate.enabled,
+    );
+    if (!scanPath) {
+      showToast('error', t('machines.searchThisComputer'), 'machine-has-no-scan-paths');
+      return;
+    }
+    try {
+      const rows = await backend.discoverMachineRepositories(machineId, scanPath.maxDepth);
+      applyLocalRows([...repositories.value.filter((repo) => !repo.machineId), ...rows]);
+      writeRepositoryCache(repositories.value);
+      showToast('success', t('machines.searchThisComputer'), t('machines.repositories', { count: rows.length }));
+    } catch (error) {
+      failScanActivity(String(error));
+      showToast('error', t('toast.scanFailed'), String(error));
+    }
+  }
+
+  function applyMachineState(event: MachineStateEvent): void {
+    machineStates.value = new Map(machineStates.value).set(event.machineId, {
+      state: event.state,
+      reason: event.reason,
+      lastCheckedAt: event.lastCheckedAt,
+      lastOkAt: event.lastOkAt,
+      nextRetryAt: event.nextRetryAt,
+      checksSlowed: event.checksSlowed,
+    });
+    machines.value = machines.value.map((machine) =>
+      machine.id === event.machineId
+        ? {
+            ...machine,
+            lastState: event.state,
+            lastReason: event.reason,
+            lastCheckedAt: event.lastCheckedAt,
+            lastOkAt: event.lastOkAt,
+          }
+        : machine,
+    );
+  }
+
+  function applyReposRefreshed(event: ReposRefreshedEvent): void {
+    if (event.updates.length === 0) return;
+    let changed = false;
+    const next = repositories.value.map((repo) => {
+      const update = event.updates.find((candidate) => candidate.key === repo.path);
+      if (!update) return repo;
+      changed = true;
+      return {
+        ...repo,
+        state: update.state,
+        isAccessible: update.isAccessible,
+        stateToken: update.stateToken,
+      };
+    });
+    if (changed) repositories.value = next;
+    for (const update of event.updates) {
+      if (update.contentToken && openRepoKey.value === update.key) {
+        markReviewStale(update.key);
+      }
+    }
+  }
+
+  function scheduleVisibilityReport(): void {
+    if (visibilityTimer !== null) clearTimeout(visibilityTimer);
+    visibilityTimer = setTimeout(() => {
+      visibilityTimer = null;
+      void reportVisibility();
+    }, 300);
+  }
+
+  async function reportVisibility(): Promise<void> {
+    try {
+      await backend.setVisibility({
+        clientId: visibilityClientId,
+        appVisible: appVisible.value,
+        visibleRepoKeys: [...visibleRepoKeys.value].slice(0, 1000),
+        openRepoKey: openRepoKey.value,
+      });
+    } catch {
+      /* Visibility is advisory tuning, never an error surface. */
+    }
+  }
+
+  function setVisibleKeys(keys: string[]): void {
+    visibleRepoKeys.value = new Set(keys);
+    scheduleVisibilityReport();
+  }
+
+  function setOpenRepoKey(key: string | null): void {
+    openRepoKey.value = key;
+    scheduleVisibilityReport();
+  }
+
+  function setAppVisible(visible: boolean): void {
+    appVisible.value = visible;
+    void reportVisibility();
+  }
+
+  function startVisibilityLease(): void {
+    if (leaseTimer !== null) return;
+    leaseTimer = setInterval(() => {
+      if (appVisible.value) void reportVisibility();
+    }, 10_000);
+  }
+
+  function showRefusal(result: GroupActionResult): void {
+    if (result.refused.length === 0) return;
+    const names = result.refused
+      .map((refused) => repoLabel(refused.repoPath))
+      .slice(0, 4)
+      .join(', ');
+    showToast('error', t('actions.refusedStale', { names }), t('actions.guardMissing'));
+  }
+
+  function guardsFor(repos: Repository[]): ActionGuard[] {
+    return repos.map((repo) => ({
+      repoKey: repo.path,
+      stateToken: repo.stateToken ?? '',
+    }));
+  }
+
   async function initialize(skipOnboarding = false): Promise<void> {
     await loadConfig();
+    await loadMachines();
     if (repositories.value.length === 0) {
       repositories.value = readRepositoryCache();
+    }
+    // Cache-first startup: remote rows paint before any machine is contacted.
+    await loadRemoteRepositories();
+    startVisibilityLease();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        setAppVisible(document.visibilityState === 'visible');
+      });
     }
     await scanRepositories();
     if (!skipOnboarding && shouldShowOnboarding.value) {
@@ -884,6 +1240,7 @@ export const useRepoStore = defineStore('repo', () => {
   async function loadConfig(): Promise<void> {
     try {
       config.value = await backend.getConfig();
+      machines.value = config.value.machines ?? machines.value;
       configLoaded.value = true;
     } catch (error) {
       configLoaded.value = false;
@@ -894,11 +1251,13 @@ export const useRepoStore = defineStore('repo', () => {
   async function scanRepositories(): Promise<void> {
     isScanning.value = true;
     try {
-      const paths = config.value.scanPaths.filter((scanPath) => scanPath.enabled);
+      const paths = config.value.scanPaths.filter(
+        (scanPath) => scanPath.enabled && !scanPath.machineId,
+      );
       if (paths.length === 0) {
-        repositories.value = [];
+        applyLocalRows([]);
         groupBranches.value = [];
-        writeRepositoryCache([]);
+        writeRepositoryCache(repositories.value);
         return;
       }
 
@@ -907,8 +1266,8 @@ export const useRepoStore = defineStore('repo', () => {
         paths.map((scanPath) => scanPath.path),
         maxDepth,
       );
-      repositories.value = found;
-      writeRepositoryCache(found);
+      applyLocalRows(found);
+      writeRepositoryCache(repositories.value);
       await loadGroupBranches();
     } catch (error) {
       failScanActivity(String(error));
@@ -991,15 +1350,23 @@ export const useRepoStore = defineStore('repo', () => {
   }
 
   async function executeGroupAction(action: GroupAction): Promise<void> {
-    const paths = filteredRepositories.value.map((repo) => repo.path);
+    const rows = filteredRepositories.value;
+    const paths = rows.map((repo) => repo.path);
     if (paths.length === 0) return;
 
     isLoading.value = true;
     try {
-      const results = await backend.executeGroupAction(paths, action, 5);
+      const result = await backend.executeGroupAction(paths, action, 5, guardsFor(rows));
       await Promise.all(paths.map((path) => refreshSingleRepo(path)));
       await loadGroupBranches();
-      summarizeResults(results, t(ACTION_COPY[action].success), t(ACTION_COPY[action].failure));
+      if (result.refused.length > 0) {
+        showRefusal(result);
+        return;
+      }
+      summarizeResults(result.results, t(ACTION_COPY[action].success), t(ACTION_COPY[action].failure));
+      if (result.results.some((entry) => entry.outcome === 'unknown')) {
+        showToast('info', t('freshness.outOfDate'), t('actions.outcomeUnknown'));
+      }
     } catch (error) {
       showToast('error', t(ACTION_COPY[action].failed), String(error));
     } finally {
@@ -1010,10 +1377,23 @@ export const useRepoStore = defineStore('repo', () => {
   async function runRepoAction(path: string, action: GroupAction): Promise<void> {
     isLoading.value = true;
     try {
-      const results = await backend.executeGroupAction([path], action, 1);
+      const row = repositories.value.find((repo) => repo.path === path);
+      const result = await backend.executeGroupAction(
+        [path],
+        action,
+        1,
+        row ? guardsFor([row]) : [],
+      );
       await refreshSingleRepo(path);
       await loadGroupBranches();
-      summarizeResults(results, t(ACTION_COPY[action].success), t(ACTION_COPY[action].failure));
+      if (result.refused.length > 0) {
+        showRefusal(result);
+        return;
+      }
+      summarizeResults(result.results, t(ACTION_COPY[action].success), t(ACTION_COPY[action].failure));
+      if (result.results.some((entry) => entry.outcome === 'unknown')) {
+        showToast('info', t('freshness.outOfDate'), t('actions.outcomeUnknown'));
+      }
     } catch (error) {
       showToast('error', t(ACTION_COPY[action].failed), String(error));
     } finally {
@@ -1029,9 +1409,16 @@ export const useRepoStore = defineStore('repo', () => {
 
     for (const path of paths) {
       try {
-        const result = await backend.commitRepoChanges(path, messages[path]);
+        const row = repositories.value.find((repo) => repo.path === path);
+        const token = row?.stateToken;
+        const result = token
+          ? await backend.commitRepoChanges(path, messages[path], token)
+          : await backend.commitRepoChanges(path, messages[path]);
         results.push(result);
-        if (result.success && result.runId && result.commitHash) {
+        if (result.outcome === 'unknown') {
+          showToast('info', t('freshness.outOfDate'), t('actions.outcomeUnknown'));
+        }
+        if (result.success && result.outcome !== 'unknown' && result.runId && result.commitHash) {
           const next = new Map(reviewSaveRefs.value);
           next.set(result.runId, {
             runId: result.runId,
@@ -1223,15 +1610,25 @@ export const useRepoStore = defineStore('repo', () => {
   }
 
   async function switchGroupBranch(branch: string, autoStash = true): Promise<void> {
-    const paths = filteredRepositories.value.map((repo) => repo.path);
+    const rows = filteredRepositories.value;
+    const paths = rows.map((repo) => repo.path);
     if (paths.length === 0) return;
 
     isLoading.value = true;
     try {
-      const results = await backend.switchGroupBranch(paths, branch, autoStash);
+      const result = await backend.switchGroupBranch(
+        paths,
+        branch,
+        autoStash,
+        guardsFor(rows),
+      );
       await Promise.all(paths.map((path) => refreshSingleRepo(path)));
       await loadGroupBranches();
-      summarizeResults(results, t('toast.branchSwitched'), t('toast.branchSwitchFailure'));
+      if (result.refused.length > 0) {
+        showRefusal(result);
+        return;
+      }
+      summarizeResults(result.results, t('toast.branchSwitched'), t('toast.branchSwitchFailure'));
     } catch (error) {
       showToast('error', t('toast.switchToFailed', { branch }), String(error));
     } finally {
@@ -1270,7 +1667,11 @@ export const useRepoStore = defineStore('repo', () => {
     try {
       config.value = await backend.addScanPath(scanPath);
       showToast('success', t('toast.scanPathAdded'), scanPath.path);
-      await scanRepositories();
+      if (scanPath.machineId) {
+        await discoverMachineRepositories(scanPath.machineId);
+      } else {
+        await scanRepositories();
+      }
       return true;
     } catch (error) {
       showToast('error', t('toast.addScanPathFailed'), String(error));
@@ -1536,6 +1937,15 @@ export const useRepoStore = defineStore('repo', () => {
     helpModalOpen.value = false;
   }
 
+  function openMachinesModal(): void {
+    machinesModalOpen.value = true;
+    void loadMachines();
+  }
+
+  function closeMachinesModal(): void {
+    machinesModalOpen.value = false;
+  }
+
   function openGroupEditor(group: RepoGroup | null): void {
     editingGroup.value = group;
     groupEditorOpen.value = true;
@@ -1549,6 +1959,14 @@ export const useRepoStore = defineStore('repo', () => {
   return {
     config,
     repositories,
+    machines,
+    machineStates,
+    machinesModalOpen,
+    allReposSort,
+    visibleRepoKeys,
+    openRepoKey,
+    appVisible,
+    machineLabel,
     selectedGroupId,
     currentGroup,
     filteredRepositories,
@@ -1668,6 +2086,20 @@ export const useRepoStore = defineStore('repo', () => {
     closeHelp,
     openGroupEditor,
     closeGroupEditor,
+    openMachinesModal,
+    closeMachinesModal,
+    loadMachines,
+    loadRemoteRepositories,
+    addMachine,
+    updateMachine,
+    removeMachine,
+    checkMachine,
+    discoverMachineRepositories,
+    applyMachineState,
+    applyReposRefreshed,
+    setVisibleKeys,
+    setOpenRepoKey,
+    setAppVisible,
     showToast,
     dismissToast,
     recordGitStep,

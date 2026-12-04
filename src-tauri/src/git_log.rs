@@ -26,6 +26,9 @@ pub struct GitStepEvent {
     pub duration_ms: u64,
     pub message: Option<String>,
     pub alias: Option<String>,
+    /// Machine display name for a remote step; `None` renders exactly as before.
+    #[serde(default)]
+    pub machine: Option<String>,
 }
 
 /// Identity shared by every step of one macro invocation.
@@ -57,6 +60,7 @@ impl GitStepEvent {
             duration_ms: 0,
             message: None,
             alias,
+            machine: None,
         }
     }
 }

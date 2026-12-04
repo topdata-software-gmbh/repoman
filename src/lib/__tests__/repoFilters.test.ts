@@ -4,6 +4,7 @@ import {
   emptyAllReposFilters,
   filterAllRepos,
   matchesStatus,
+  sortAllRepos,
 } from '../repoFilters';
 import { t, setLanguage } from '../i18n';
 import { setWording } from '../i18n/wording';
@@ -213,5 +214,40 @@ describe('status filter labels', () => {
     expect(t('filters.changesNotSaved')).toBe('Changes not saved');
     expect(t('filters.updatesAvailable')).toBe('Updates available');
     expect(t('filters.toSend')).toBe('To send');
+  });
+});
+
+describe('machine filter and explicit sort (specs/006)', () => {
+  const local = makeRepo({ id: 'local', path: '/srv/local', name: 'zeta' });
+  const remote = makeRepo({
+    id: 'remote',
+    path: 'build-box:/srv/shop',
+    name: 'alpha',
+    machine: 'build-box',
+    machineId: 'm-1',
+  });
+
+  it('separates local rows from a machine', () => {
+    const filters = { ...emptyAllReposFilters(), machine: 'local' };
+    expect(filterAllRepos([local, remote], filters, [])).toEqual([local]);
+
+    filters.machine = 'm-1';
+    expect(filterAllRepos([local, remote], filters, [])).toEqual([remote]);
+  });
+
+  it('includes the machine name in search', () => {
+    const filters = { ...emptyAllReposFilters(), search: 'build-box' };
+    expect(filterAllRepos([local, remote], filters, [])).toEqual([remote]);
+  });
+
+  it('sorts by machine (default) or by project name', () => {
+    expect(sortAllRepos([remote, local], 'machine').map((repo) => repo.path)).toEqual([
+      '/srv/local',
+      'build-box:/srv/shop',
+    ]);
+    expect(sortAllRepos([remote, local], 'name').map((repo) => repo.name)).toEqual([
+      'alpha',
+      'zeta',
+    ]);
   });
 });
