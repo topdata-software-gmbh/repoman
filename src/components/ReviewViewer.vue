@@ -1,15 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-vue-next';
-import { TdButton, TdModal, TdSpinner } from '@topdata-software-gmbh/ui-kit-web-vue3';
+import { TdButton, TdModal } from '@topdata-software-gmbh/ui-kit-web-vue3';
 import { t, tPlural } from '../lib/i18n';
-import { errorLabelKey, formatBytes, formatSavedAt, noticeLabelKey } from '../lib/review';
+import { formatSavedAt } from '../lib/review';
 import { useRepoStore } from '../stores/repoStore';
 import type { DisplayMode } from '../types/domain';
-import ReviewFileList from './reviews/ReviewFileList.vue';
-import ReviewImageDiff from './reviews/ReviewImageDiff.vue';
-import ReviewNotice from './reviews/ReviewNotice.vue';
-import ReviewTextDiff from './reviews/ReviewTextDiff.vue';
+import ReviewContent from './reviews/ReviewContent.vue';
 
 const store = useRepoStore();
 
@@ -34,10 +31,6 @@ const displayMode = computed<DisplayMode>({
 });
 
 const loadingProject = computed(() => store.reviewLoadingProject && comparison.value === null);
-const unreadable = computed(() => comparison.value?.state === 'unreadable');
-const unavailable = computed(() => comparison.value?.state === 'unavailable');
-const empty = computed(() => comparison.value?.state === 'empty');
-const ready = computed(() => comparison.value?.state === 'ready');
 
 const fileWord = computed(() =>
   tPlural('review.file', comparison.value?.summary.fileCount ?? 0),
@@ -124,105 +117,16 @@ function refresh(): void {
         </TdButton>
       </div>
 
-      <div
-        v-if="loadingProject"
-        class="flex flex-1 items-center justify-center gap-2 text-xs text-fg-muted"
-        role="status"
-      >
-        <TdSpinner size="sm" :label="t('review.loading')" />
-        {{ t('review.loading') }}
-      </div>
-
-      <ReviewNotice
-        v-else-if="unavailable"
-        :title="
-          comparison?.error?.code === 'head-not-found'
-            ? t('review.headNotFound.title')
-            : t('review.unavailable.title')
-        "
-        :message="
-          comparison?.error?.code === 'head-not-found'
-            ? t('review.headNotFound.text')
-            : comparison?.error?.code?.startsWith('machine-')
-              ? t(errorLabelKey(comparison?.error?.code))
-              : t('review.unavailable.text')
-        "
-        tone="warning"
+      <ReviewContent
+        :comparison="comparison"
+        :preview="preview"
+        :selected-path="selectedPath"
+        :display-mode="displayMode"
+        :loading-project="loadingProject"
+        :loading-file="store.reviewLoadingFile"
+        @select-file="selectFile"
+        @update:display-mode="displayMode = $event"
       />
-
-      <ReviewNotice
-        v-else-if="unreadable"
-        :title="t('review.unreadable.title')"
-        :message="t(errorLabelKey(comparison?.error?.code))"
-        tone="error"
-      />
-
-      <ReviewNotice
-        v-else-if="empty"
-        :title="t('review.empty.title')"
-        :message="t('review.empty.text')"
-      />
-
-      <div v-else-if="ready" class="grid min-h-0 flex-1 grid-cols-[minmax(14rem,22rem)_1fr] gap-4">
-        <ReviewFileList
-          :files="store.reviewFileEntries"
-          :selected-path="selectedPath"
-          @select="selectFile"
-        />
-
-        <section class="flex min-h-0 min-w-0 flex-col" :aria-label="t('review.preview')">
-          <div
-            v-if="store.reviewLoadingFile"
-            class="flex flex-1 items-center justify-center gap-2 text-xs text-fg-muted"
-            role="status"
-          >
-            <TdSpinner size="sm" :label="t('review.loadingFile')" />
-            {{ t('review.loadingFile') }}
-          </div>
-
-          <ReviewNotice
-            v-else-if="!selectedPath || !preview"
-            :title="t('review.noSelection')"
-          />
-
-          <template v-else>
-            <p class="mb-2 truncate font-mono text-xs text-fg-muted" :title="preview.path">
-              {{ preview.path }}
-            </p>
-
-            <ReviewImageDiff v-if="preview.image" :preview="preview" />
-
-            <div
-              v-else-if="preview.binary"
-              class="rounded-lg border border-border bg-surface px-4 py-6 text-center"
-            >
-              <p class="text-sm font-medium text-fg">{{ t('review.binary.changed') }}</p>
-              <p class="mt-1 text-xs text-fg-muted">
-                {{
-                  t('review.binary.size', {
-                    before: formatBytes(preview.binary.oldBytes),
-                    after: formatBytes(preview.binary.newBytes),
-                  })
-                }}
-              </p>
-            </div>
-
-            <ReviewNotice
-              v-else-if="preview.text && preview.notice"
-              :title="t(noticeLabelKey(preview.notice) ?? 'review.notice.missing')"
-              tone="warning"
-            />
-
-            <ReviewTextDiff
-              v-else-if="preview.text"
-              :preview="preview.text"
-              :path="preview.path"
-              :display-mode="displayMode"
-              @update:display-mode="displayMode = $event"
-            />
-          </template>
-        </section>
-      </div>
     </div>
 
     <template #footer>

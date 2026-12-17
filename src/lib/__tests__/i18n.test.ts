@@ -14,6 +14,14 @@ describe('catalogue', () => {
   it('has the same keys in English and German', () => {
     expect(Object.keys(de).sort()).toEqual(Object.keys(en).sort());
   });
+
+  it('switches history labels between German and English', () => {
+    expect(t('history.title')).toBe('Verlauf');
+    expect(t('history.scope.all')).toContain('Alle');
+    setLanguage('en');
+    expect(t('history.title')).toBe('History');
+    expect(t('history.scope.all')).toBe('All projects');
+  });
 });
 
 describe('t', () => {

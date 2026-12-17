@@ -18,6 +18,26 @@ use crate::git_log::GitObserver;
 use crate::models::{FileChange, GitRepoState, OperationResult, RemoteInfo, Repository};
 use crate::review::{FilePreview, ProjectComparison, ReviewFileRequest, ReviewProjectRequest};
 
+pub use crate::history::{HistoryCursor, HistorySourceChunk};
+
+/// Maps a source error code to the stable history error code list (contract C4/C6).
+pub fn stable_history_error_code(code: &str) -> &'static str {
+    match code {
+        "not-a-repository" => "not-a-repository",
+        "machine-unreachable" => "machine-unreachable",
+        "machine-auth-required" => "machine-auth-required",
+        "machine-host-key-unknown" => "machine-host-key-unknown",
+        "machine-timeout" => "machine-timeout",
+        "machine-git-missing" => "machine-git-missing",
+        "machine-folder-unreadable" => "machine-folder-unreadable",
+        "history-changed" => "history-changed",
+        "history-timeout" => "history-timeout",
+        "machine-not-found" => "machine-unreachable",
+        "path-unsupported" => "not-a-repository",
+        _ => "not-a-repository",
+    }
+}
+
 /// A parsed repository identity (specs/006, data-model E4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoKey {
@@ -297,6 +317,12 @@ pub trait RepositorySource: Send + Sync {
         request: ReviewProjectRequest,
     ) -> Result<ProjectComparison, SourceError>;
     async fn review_file(&self, request: ReviewFileRequest) -> Result<FilePreview, SourceError>;
+    async fn history_page(
+        &self,
+        key: &RepoKey,
+        cursor: Option<&HistoryCursor>,
+        limit: usize,
+    ) -> Result<HistorySourceChunk, SourceError>;
     async fn state_token(&self, key: &RepoKey) -> Result<String, SourceError>;
     async fn content_token(&self, key: &RepoKey) -> Result<String, SourceError>;
     async fn execute_action(

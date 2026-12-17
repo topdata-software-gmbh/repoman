@@ -8,6 +8,7 @@ mod config;
 mod events;
 mod git_log;
 mod git_runner;
+mod history;
 mod machines;
 mod macros;
 mod models;
@@ -165,6 +166,7 @@ fn run_desktop(cli: Cli) {
             switch_group_branch,
             list_group_branches,
             generate_commit_messages,
+            query_history,
             review_project,
             review_file,
             get_machines,

@@ -18,6 +18,7 @@ withDefaults(
       'text-error-fg': tone === 'error',
     }"
     role="status"
+    aria-live="polite"
   >
     <p class="text-sm font-medium text-fg">{{ title }}</p>
     <p v-if="message" class="mt-1 text-xs text-fg-muted">{{ message }}</p>

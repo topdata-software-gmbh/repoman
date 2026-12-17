@@ -175,4 +175,93 @@ mod tests {
         assert_eq!(error, SavedError::HeadNotFound);
         assert_eq!(error.code(), "head-not-found");
     }
+
+    #[tokio::test]
+    async fn explicit_root_commit_uses_empty_tree_and_shows_files_as_new() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        init(&repo);
+        let root = run_git(&repo, &["rev-parse", "HEAD"]);
+
+        let resolved = resolve_saved(&repo, Some(&root)).await.unwrap();
+        assert_eq!(resolved.base, GitRunner::empty_tree());
+        assert_eq!(resolved.target, root);
+        assert_eq!(resolved.saved.message, "initial");
+
+        let files = saved_inventory(&repo, &resolved.base, &resolved.target).await;
+        assert!(files
+            .iter()
+            .any(|file| file.path == "app.js" && file.status == DiffStatus::New));
+    }
+
+    #[tokio::test]
+    async fn explicit_merge_commit_compares_against_first_parent() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        init(&repo);
+        let base = run_git(&repo, &["rev-parse", "HEAD"]);
+
+        run_git(&repo, &["checkout", "-b", "feature"]);
+        fs::write(repo.join("feature.js"), "feature\n").unwrap();
+        run_git(&repo, &["add", "."]);
+        run_git(
+            &repo,
+            &["-c", "commit.gpgsign=false", "commit", "-m", "feature work"],
+        );
+
+        run_git(&repo, &["checkout", "main"]);
+        fs::write(repo.join("main.js"), "main\n").unwrap();
+        run_git(&repo, &["add", "."]);
+        run_git(
+            &repo,
+            &["-c", "commit.gpgsign=false", "commit", "-m", "main work"],
+        );
+        let first_parent = run_git(&repo, &["rev-parse", "HEAD"]);
+        assert_ne!(first_parent, base);
+
+        run_git(
+            &repo,
+            &[
+                "-c",
+                "commit.gpgsign=false",
+                "merge",
+                "--no-ff",
+                "feature",
+                "-m",
+                "merge feature",
+            ],
+        );
+        let merge = run_git(&repo, &["rev-parse", "HEAD"]);
+
+        let resolved = resolve_saved(&repo, Some(&merge)).await.unwrap();
+        assert_eq!(resolved.base, first_parent);
+        assert_eq!(resolved.target, merge);
+        assert_eq!(resolved.saved.message, "merge feature");
+
+        let files = saved_inventory(&repo, &resolved.base, &resolved.target).await;
+        assert!(files
+            .iter()
+            .any(|file| file.path == "feature.js" && file.status == DiffStatus::New));
+    }
+
+    #[tokio::test]
+    async fn vanished_commit_reports_save_not_found_unavailable_result() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        init(&repo);
+        let missing = "0000000000000000000000000000000000000000";
+
+        let comparison = crate::review::review_project(crate::review::ReviewProjectRequest {
+            path: repo.to_string_lossy().to_string(),
+            mode: crate::review::ReviewMode::Save,
+            commit_hash: Some(missing.to_string()),
+        })
+        .await
+        .unwrap();
+        assert_eq!(comparison.state, crate::review::ProjectState::Unavailable);
+        assert_eq!(
+            comparison.error.map(|error| error.code),
+            Some("save-not-found".to_string())
+        );
+    }
 }

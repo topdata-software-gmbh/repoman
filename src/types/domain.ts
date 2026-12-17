@@ -463,3 +463,72 @@ export interface AiSettings {
   maxToolCalls: number;
   diffBudgetChars: number;
 }
+
+// --- Commit history timeline (specs/007-history-timeline, data-model E1–E9) ---
+
+export type HistoryScope =
+  | { kind: 'repo'; repoKey: string }
+  | { kind: 'group'; groupId: string }
+  | { kind: 'all' };
+
+export interface HistorySource {
+  key: string;
+  name: string;
+  parentName: string | null;
+  path: string;
+  machine: string | null;
+}
+
+/** Alias for a resolved source descriptor used as a repository reference. */
+export type HistoryRepositoryRef = HistorySource;
+
+export type HistorySourceState = 'ok' | 'empty' | 'unavailable';
+
+export interface HistorySourceStatus {
+  source: HistorySource;
+  state: HistorySourceState;
+  errorCode: string | null;
+}
+
+export interface HistoryEntry {
+  repoKey: string;
+  repoName: string;
+  machine: string | null;
+  hash: string;
+  shortHash: string;
+  message: string;
+  author: string;
+  timestamp: number;
+  isMerge: boolean;
+  isRoot: boolean;
+}
+
+export interface HistoryCursor {
+  anchor: string;
+  lastTimestamp: number | null;
+  lastHash: string | null;
+}
+
+export interface HistorySourceCursor {
+  source: HistorySource;
+  cursor: HistoryCursor;
+}
+
+export interface HistoryContinuation {
+  sources: HistorySourceCursor[];
+}
+
+export interface HistoryRequest {
+  scope: HistoryScope;
+  groupFilterIds?: string[];
+  repositories?: string[];
+  continuation?: HistoryContinuation | null;
+  pageSize?: number | null;
+}
+
+export interface HistoryPage {
+  entries: HistoryEntry[];
+  hasMore: boolean;
+  cursors: HistorySourceCursor[];
+  sources: HistorySourceStatus[];
+}

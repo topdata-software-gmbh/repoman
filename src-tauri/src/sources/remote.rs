@@ -8,14 +8,16 @@ use async_trait::async_trait;
 use std::sync::Arc;
 
 use super::{
-    compute_state_token, hash_bytes, repository_id, RepoKey, RepositorySource, SourceError,
+    compute_state_token, hash_bytes, repository_id, HistorySourceChunk, RepoKey, RepositorySource,
+    SourceError,
 };
 use crate::events::RepoStatusUpdate;
 use crate::git_log::{GitObserver, GitStepEvent, GitStepStatus};
+use crate::history::{parse_log_records, select_commits, HistoryCursor};
 use crate::machines::discovery::DiscoveredRepo;
 use crate::machines::protocol::{parse_frames, FrameMeta, FrameSection};
 use crate::machines::scripts::{
-    action_script, branches_script, changes_script, commit_script, refresh_script,
+    action_script, branches_script, changes_script, commit_script, history_script, refresh_script,
     review_file_script, review_project_script,
 };
 use crate::machines::MachineRegistry;
@@ -199,6 +201,62 @@ impl RemoteSource {
     async fn try_state_token(&self, key: &RepoKey) -> Result<String, SourceError> {
         let row = self.try_refresh(key, Vec::new()).await?;
         Ok(row.state_token)
+    }
+
+    async fn try_history_page(
+        &self,
+        key: &RepoKey,
+        cursor: Option<&HistoryCursor>,
+        limit: usize,
+    ) -> Result<HistorySourceChunk, SourceError> {
+        if let Some(cursor) = cursor {
+            cursor.validate().map_err(SourceError::new)?;
+        }
+        let machine = self.machine_for(key)?;
+        let limit = limit.clamp(1, 1000);
+        let anchor = cursor
+            .map(|cursor| cursor.anchor.clone())
+            .unwrap_or_else(|| "-".to_string());
+        let last_timestamp = cursor
+            .and_then(|cursor| cursor.last_timestamp)
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "-".to_string());
+        let last_hash = cursor
+            .and_then(|cursor| cursor.last_hash.clone())
+            .unwrap_or_else(|| "-".to_string());
+        let stdin = format!(
+            "{}\n{}\n{}\n{}\n{}\n",
+            key.path, anchor, last_timestamp, last_hash, limit
+        );
+        let sections = self.run(&machine, &history_script(), &stdin).await?;
+        let meta = meta_of(&sections)
+            .ok_or_else(|| SourceError::new("machine-unreachable").with_machine(&machine.name))?;
+        if meta.exit != 0 {
+            let code = if meta.exit == 1 {
+                "machine-folder-unreadable"
+            } else {
+                "not-a-repository"
+            };
+            return Err(SourceError::new(code).with_machine(&machine.name));
+        }
+        if let Some(error) = section(&sections, "error") {
+            let code = error.text().trim().to_string();
+            return Err(SourceError::new(code).with_machine(&machine.name));
+        }
+        if text(&sections, "state").trim() == "unborn" {
+            return Ok(HistorySourceChunk::default());
+        }
+        let anchor = text(&sections, "anchor").trim().to_string();
+        if anchor.is_empty() {
+            return Err(SourceError::new("not-a-repository").with_machine(&machine.name));
+        }
+        let raw = text(&sections, "commits");
+        let parsed = parse_log_records(&raw);
+        let commits = select_commits(parsed, cursor, limit);
+        Ok(HistorySourceChunk {
+            anchor: Some(anchor),
+            commits,
+        })
     }
 
     async fn try_content_token(&self, key: &RepoKey) -> Result<String, SourceError> {
@@ -436,6 +494,15 @@ impl RepositorySource for RemoteSource {
         request: ReviewProjectRequest,
     ) -> Result<ProjectComparison, SourceError> {
         self.try_review_project(&request).await
+    }
+
+    async fn history_page(
+        &self,
+        key: &RepoKey,
+        cursor: Option<&HistoryCursor>,
+        limit: usize,
+    ) -> Result<HistorySourceChunk, SourceError> {
+        self.try_history_page(key, cursor, limit).await
     }
 
     async fn review_file(&self, request: ReviewFileRequest) -> Result<FilePreview, SourceError> {

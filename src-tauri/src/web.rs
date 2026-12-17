@@ -236,6 +236,16 @@ async fn list_repo_changes(
         .map_err(api_error)
 }
 
+async fn query_history(
+    State(state): State<Arc<WebState>>,
+    Json(request): Json<crate::history::HistoryRequest>,
+) -> ApiResult<crate::history::HistoryPage> {
+    service::query_history(state.config.as_ref(), &state.registry, request)
+        .await
+        .map(Json)
+        .map_err(api_error)
+}
+
 async fn review_project(
     State(state): State<Arc<WebState>>,
     Json(request): Json<crate::review::ReviewProjectRequest>,
@@ -591,6 +601,7 @@ async fn serve(options: WebOptions) -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/repositories/discover", post(discover_repositories))
         .route("/api/repositories/refresh", post(refresh_repository))
         .route("/api/repositories/changes", post(list_repo_changes))
+        .route("/api/repositories/history", post(query_history))
         .route("/api/repositories/review", post(review_project))
         .route("/api/repositories/review-file", post(review_file))
         .route("/api/repositories/commit", post(commit_repo_changes))

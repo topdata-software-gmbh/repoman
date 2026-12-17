@@ -15,3 +15,4 @@ Architecture Decision Records for RepoMan.
 - [ADR__261101-1__scan-progress-streaming-over-typed-event-bus.md](ADR__261101-1__scan-progress-streaming-over-typed-event-bus.md) — Stream scan progress (started/found/tick/inspected/done) over the typed event bus.
 - [ADR__261119-1__plain-language-base-with-git-wording-overlay.md](ADR__261119-1__plain-language-base-with-git-wording-overlay.md) — Plain-language base copy with a personal Git-wording overlay.
 - [ADR__261129-1__remote-machines-over-ssh-polling.md](ADR__261129-1__remote-machines-over-ssh-polling.md) — Repositories on remote machines over one multiplexed connection, polled; no remote daemon.
+- [ADR__261217-1__scoped-commit-history-reusing-review-viewer.md](ADR__261217-1__scoped-commit-history-reusing-review-viewer.md) — Scoped commit history for single repos, groups, and all repos over the read-only review viewer.

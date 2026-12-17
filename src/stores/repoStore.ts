@@ -150,6 +150,9 @@ export const useRepoStore = defineStore('repo', () => {
   const isBranchListLoading = ref(false);
   const groupBranches = ref<BranchInfo[]>([]);
   const toasts = ref<Toast[]>([]);
+  const repoHeadChangeListeners = new Set<
+    (key: string, head: string | null) => void
+  >();
   const scanModalOpen = ref(false);
   const saveModalOpen = ref(false);
   const saveModalPaths = ref<string[] | null>(null);
@@ -1136,8 +1139,29 @@ export const useRepoStore = defineStore('repo', () => {
     );
   }
 
+  function onRepoHeadChanged(
+    listener: (key: string, head: string | null) => void,
+  ): () => void {
+    repoHeadChangeListeners.add(listener);
+    return () => repoHeadChangeListeners.delete(listener);
+  }
+
+  function notifyRepoHeadChanged(
+    key: string,
+    previous: string | null | undefined,
+    next: string | null | undefined,
+  ): void {
+    const before = previous && previous.length > 0 ? previous : null;
+    const after = next && next.length > 0 ? next : null;
+    if (before === after) return;
+    for (const listener of repoHeadChangeListeners) listener(key, after);
+  }
+
   function applyReposRefreshed(event: ReposRefreshedEvent): void {
     if (event.updates.length === 0) return;
+    const previousHeads = new Map(
+      repositories.value.map((repo) => [repo.path, repo.state.headCommitHash]),
+    );
     let changed = false;
     const next = repositories.value.map((repo) => {
       const update = event.updates.find((candidate) => candidate.key === repo.path);
@@ -1152,6 +1176,11 @@ export const useRepoStore = defineStore('repo', () => {
     });
     if (changed) repositories.value = next;
     for (const update of event.updates) {
+      notifyRepoHeadChanged(
+        update.key,
+        previousHeads.get(update.key),
+        update.state.headCommitHash,
+      );
       if (update.contentToken && openRepoKey.value === update.key) {
         markReviewStale(update.key);
       }
@@ -1282,6 +1311,8 @@ export const useRepoStore = defineStore('repo', () => {
     const groupIds = current?.groupIds ?? [];
 
     try {
+      const previousHead = repositories.value.find((repo) => repo.path === path)?.state
+        .headCommitHash;
       const updated = await backend.refreshRepository(path, groupIds);
       const index = repositories.value.findIndex((repo) => repo.path === path);
       if (index !== -1) {
@@ -1290,6 +1321,7 @@ export const useRepoStore = defineStore('repo', () => {
         repositories.value.push(updated);
         repositories.value.sort((a, b) => a.path.localeCompare(b.path));
       }
+      notifyRepoHeadChanged(path, previousHead, updated.state.headCommitHash);
 
       if (!updated.isAccessible) {
         return { ok: false, error: t('status.folderNotFound') };
@@ -2097,6 +2129,7 @@ export const useRepoStore = defineStore('repo', () => {
     discoverMachineRepositories,
     applyMachineState,
     applyReposRefreshed,
+    onRepoHeadChanged,
     setVisibleKeys,
     setOpenRepoKey,
     setAppVisible,

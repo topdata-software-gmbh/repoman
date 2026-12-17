@@ -1,6 +1,11 @@
 use crate::git_log::{GitObserver, GitStepEvent, GitStepStatus, RunContext};
+use crate::history::{
+    is_valid_hash, parse_log_records, select_commits, HistoryCommit, HistoryCursor,
+    HistorySourceChunk, HISTORY_LOG_FORMAT,
+};
 use crate::macros::{self, Guard, GuardState, MacroContext, Require};
 use crate::models::{FileChange, GitRepoState, OperationResult};
+use crate::sources::SourceError;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use tokio::process::Command;
@@ -153,6 +158,177 @@ impl GitRunner {
     /// `git rev-parse HEAD` — the commit a save just produced.
     pub async fn rev_parse_head(repo_path: &Path) -> Option<String> {
         Self::run_git_stdout(repo_path, &["rev-parse", "HEAD"]).await
+    }
+
+    /// Read-only history query primitive: runs `git` with
+    /// `GIT_OPTIONAL_LOCKS=0` and never touches the index, refs, or worktree.
+    async fn run_git_history(repo_path: &Path, args: &[String]) -> Result<Output, SourceError> {
+        Command::new("git")
+            .current_dir(repo_path)
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .args(args)
+            .output()
+            .await
+            .map_err(|_| SourceError::new("not-a-repository"))
+    }
+
+    /// Resolves `<rev>^{commit}` read-only; `None` when the revision does not
+    /// resolve (for example an unborn branch).
+    async fn rev_parse_history_commit(
+        repo_path: &Path,
+        rev: &str,
+    ) -> Result<Option<String>, SourceError> {
+        let args = vec![
+            "rev-parse".to_string(),
+            "--verify".to_string(),
+            format!("{rev}^{{commit}}"),
+        ];
+        let output = Self::run_git_history(repo_path, &args).await?;
+        if !output.status.success() {
+            return Ok(None);
+        }
+        let hash = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if is_valid_hash(&hash) {
+            Ok(Some(hash))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Runs one bounded `git log` query in the shared record format.
+    async fn history_log_query(
+        repo_path: &Path,
+        anchor: &str,
+        since: Option<i64>,
+        until: Option<i64>,
+        max_count: Option<usize>,
+    ) -> Result<Vec<HistoryCommit>, SourceError> {
+        let mut args = vec![
+            "log".to_string(),
+            anchor.to_string(),
+            format!("--format={HISTORY_LOG_FORMAT}"),
+            "-z".to_string(),
+        ];
+        if let Some(count) = max_count {
+            args.push(format!("--max-count={count}"));
+        }
+        if let Some(timestamp) = since {
+            args.push(format!("--since=@{timestamp}"));
+        }
+        if let Some(timestamp) = until {
+            args.push(format!("--until=@{timestamp}"));
+        }
+        let output = Self::run_git_history(repo_path, &args).await?;
+        if !output.status.success() {
+            return Err(SourceError::new("history-changed"));
+        }
+        let raw = String::from_utf8_lossy(&output.stdout);
+        Ok(parse_log_records(&raw))
+    }
+
+    /// Fetches a bounded superset of the top `limit` commits after the cursor
+    /// boundary. Equal-timestamp ties at the cutoff are included in full so the
+    /// shared selector can order them deterministically by hash.
+    async fn history_candidates(
+        repo_path: &Path,
+        anchor: &str,
+        cursor: Option<&HistoryCursor>,
+        limit: usize,
+    ) -> Result<Vec<HistoryCommit>, SourceError> {
+        let limit = limit.max(1);
+        let mut candidates = Vec::new();
+        match cursor.and_then(HistoryCursor::boundary) {
+            Some((last_timestamp, _)) => {
+                let exact = Self::history_log_query(
+                    repo_path,
+                    anchor,
+                    Some(last_timestamp),
+                    Some(last_timestamp),
+                    None,
+                )
+                .await?;
+                candidates.extend(exact);
+                if last_timestamp > 0 {
+                    let older_timestamp = last_timestamp - 1;
+                    let older = Self::history_log_query(
+                        repo_path,
+                        anchor,
+                        None,
+                        Some(older_timestamp),
+                        Some(limit),
+                    )
+                    .await?;
+                    let cutoff = older.iter().map(|commit| commit.timestamp).min();
+                    candidates.extend(older);
+                    if let Some(cutoff) = cutoff {
+                        let ties = Self::history_log_query(
+                            repo_path,
+                            anchor,
+                            Some(cutoff),
+                            Some(cutoff),
+                            None,
+                        )
+                        .await?;
+                        candidates.extend(ties);
+                    }
+                }
+            }
+            None => {
+                let primary =
+                    Self::history_log_query(repo_path, anchor, None, None, Some(limit)).await?;
+                let cutoff = primary.iter().map(|commit| commit.timestamp).min();
+                candidates.extend(primary);
+                if let Some(cutoff) = cutoff {
+                    let ties = Self::history_log_query(
+                        repo_path,
+                        anchor,
+                        Some(cutoff),
+                        Some(cutoff),
+                        None,
+                    )
+                    .await?;
+                    candidates.extend(ties);
+                }
+            }
+        }
+        Ok(candidates)
+    }
+
+    /// Read-only history page helper: resolves the checked-out `HEAD` anchor
+    /// (or verifies an explicit continuation anchor) and returns up to `limit`
+    /// commits in `(timestamp DESC, hash ASC)` order after the exclusive
+    /// cursor boundary. Unborn branches return an empty chunk with no anchor.
+    pub async fn history_page(
+        repo_path: &Path,
+        cursor: Option<&HistoryCursor>,
+        limit: usize,
+    ) -> Result<HistorySourceChunk, SourceError> {
+        if let Some(cursor) = cursor {
+            cursor.validate().map_err(SourceError::new)?;
+        }
+        let git_dir_args = vec!["rev-parse".to_string(), "--git-dir".to_string()];
+        let git_dir = Self::run_git_history(repo_path, &git_dir_args).await?;
+        if !git_dir.status.success() {
+            return Err(SourceError::new("not-a-repository"));
+        }
+
+        let anchor = match cursor {
+            Some(cursor) => Self::rev_parse_history_commit(repo_path, &cursor.anchor)
+                .await?
+                .ok_or_else(|| SourceError::new("history-changed"))?,
+            None => match Self::rev_parse_history_commit(repo_path, "HEAD").await? {
+                Some(anchor) => anchor,
+                None => return Ok(HistorySourceChunk::default()),
+            },
+        };
+
+        let limit = limit.max(1);
+        let candidates = Self::history_candidates(repo_path, &anchor, cursor, limit).await?;
+        let commits = select_commits(candidates, cursor, limit);
+        Ok(HistorySourceChunk {
+            anchor: Some(anchor),
+            commits,
+        })
     }
 
     /// `git rev-list --parents -n 1 <rev>`; empty when the revision is unknown.
@@ -1062,5 +1238,395 @@ mod macro_tests {
             .collect();
         assert_eq!(skipped.len(), 2);
         assert!(skipped.iter().all(|event| event.command.contains("stash")));
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+    use crate::history::HistoryCursor;
+    use std::collections::{HashMap, HashSet};
+    use std::fs;
+    use std::path::PathBuf;
+    use std::process::Command as StdCommand;
+    use std::time::SystemTime;
+
+    fn git(dir: &Path, args: &[&str], envs: &[(&str, String)]) -> String {
+        let mut command = StdCommand::new("git");
+        command.current_dir(dir).args(args);
+        for (key, value) in envs {
+            command.env(key, value);
+        }
+        let output = command.output().expect("git must be installed for tests");
+        assert!(
+            output.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    fn init(dir: &Path) {
+        fs::create_dir_all(dir).unwrap();
+        git(dir, &["init", "-b", "main"], &[]);
+        git(dir, &["config", "user.name", "History Test"], &[]);
+        git(dir, &["config", "user.email", "history@example.com"], &[]);
+    }
+
+    fn commit_at(dir: &Path, message: &str, timestamp: i64) -> String {
+        let date = format!("{timestamp} +0000");
+        let envs = vec![
+            ("GIT_AUTHOR_DATE", date.clone()),
+            ("GIT_COMMITTER_DATE", date),
+        ];
+        fs::write(dir.join("file.txt"), format!("{message}\n")).unwrap();
+        git(dir, &["add", "."], &envs);
+        git(
+            dir,
+            &["-c", "commit.gpgsign=false", "commit", "-m", message],
+            &envs,
+        );
+        git(dir, &["rev-parse", "HEAD"], &[])
+    }
+
+    fn commit_empty_at(dir: &Path, message: &str, timestamp: i64) -> String {
+        let date = format!("{timestamp} +0000");
+        let envs = vec![
+            ("GIT_AUTHOR_DATE", date.clone()),
+            ("GIT_COMMITTER_DATE", date),
+        ];
+        git(
+            dir,
+            &[
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--allow-empty",
+                "--allow-empty-message",
+                "-m",
+                message,
+            ],
+            &envs,
+        );
+        git(dir, &["rev-parse", "HEAD"], &[])
+    }
+
+    fn commit_ts_and_hash(dir: &Path, hash: &str) -> (i64, String) {
+        let raw = git(dir, &["show", "-s", "--format=%ct%x1f%H", hash], &[]);
+        let (timestamp, full) = raw.split_once('\x1f').unwrap();
+        (timestamp.parse().unwrap(), full.to_string())
+    }
+
+    fn mtimes(root: &Path) -> HashMap<PathBuf, SystemTime> {
+        let mut map = HashMap::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(path) = stack.pop() {
+            let Ok(entries) = fs::read_dir(&path) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let entry_path = entry.path();
+                if entry_path.is_dir() {
+                    stack.push(entry_path);
+                } else if let Ok(metadata) = entry.metadata() {
+                    if let Ok(modified) = metadata.modified() {
+                        map.insert(entry_path, modified);
+                    }
+                }
+            }
+        }
+        map
+    }
+
+    #[tokio::test]
+    async fn unborn_repository_returns_an_empty_chunk_not_an_error() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        init(&repo);
+
+        let chunk = GitRunner::history_page(&repo, None, 50).await.unwrap();
+        assert_eq!(chunk.anchor, None);
+        assert!(chunk.commits.is_empty());
+
+        let plain = temp.path().join("plain");
+        fs::create_dir_all(&plain).unwrap();
+        let error = GitRunner::history_page(&plain, None, 50).await.unwrap_err();
+        assert_eq!(error.code, "not-a-repository");
+    }
+
+    #[tokio::test]
+    async fn root_commit_is_flagged_as_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        init(&repo);
+        let root = commit_at(&repo, "initial", 1_700_000_000);
+
+        let chunk = GitRunner::history_page(&repo, None, 50).await.unwrap();
+        assert_eq!(chunk.anchor.as_deref(), Some(root.as_str()));
+        assert_eq!(chunk.commits.len(), 1);
+        assert!(chunk.commits[0].is_root);
+        assert!(!chunk.commits[0].is_merge);
+        assert_eq!(chunk.commits[0].parent_count, 0);
+        assert_eq!(chunk.commits[0].message, "initial");
+        assert_eq!(chunk.commits[0].author, "History Test");
+        assert_eq!(chunk.commits[0].timestamp, 1_700_000_000);
+    }
+
+    #[tokio::test]
+    async fn merge_commit_is_flagged_as_merge_and_detached_head_uses_head() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        init(&repo);
+        commit_at(&repo, "base", 1_700_000_000);
+        git(&repo, &["checkout", "-b", "feature"], &[]);
+        fs::write(repo.join("feature.txt"), "feature\n").unwrap();
+        git(&repo, &["add", "."], &[]);
+        let feature_date = "1700000010 +0000";
+        git(
+            &repo,
+            &["-c", "commit.gpgsign=false", "commit", "-m", "feature work"],
+            &[
+                ("GIT_AUTHOR_DATE", feature_date.into()),
+                ("GIT_COMMITTER_DATE", feature_date.into()),
+            ],
+        );
+        git(&repo, &["checkout", "main"], &[]);
+        fs::write(repo.join("main.txt"), "main\n").unwrap();
+        git(&repo, &["add", "."], &[]);
+        let main_date = "1700000020 +0000";
+        git(
+            &repo,
+            &["-c", "commit.gpgsign=false", "commit", "-m", "main work"],
+            &[
+                ("GIT_AUTHOR_DATE", main_date.into()),
+                ("GIT_COMMITTER_DATE", main_date.into()),
+            ],
+        );
+        git(
+            &repo,
+            &[
+                "-c",
+                "commit.gpgsign=false",
+                "merge",
+                "--no-ff",
+                "feature",
+                "-m",
+                "merge feature",
+            ],
+            &[],
+        );
+        let merge_hash = git(&repo, &["rev-parse", "HEAD"], &[]);
+
+        let chunk = GitRunner::history_page(&repo, None, 50).await.unwrap();
+        assert_eq!(chunk.anchor.as_deref(), Some(merge_hash.as_str()));
+        let merge = chunk
+            .commits
+            .iter()
+            .find(|commit| commit.hash == merge_hash)
+            .expect("merge commit present");
+        assert!(merge.is_merge);
+        assert!(!merge.is_root);
+        assert_eq!(merge.parent_count, 2);
+        assert_eq!(chunk.commits.len(), 4);
+
+        let base = git(&repo, &["rev-parse", "main~2"], &[]);
+        git(&repo, &["checkout", "--detach", &base], &[]);
+        let detached = GitRunner::history_page(&repo, None, 50).await.unwrap();
+        assert_eq!(detached.anchor.as_deref(), Some(base.as_str()));
+        assert_eq!(detached.commits.len(), 1);
+        assert!(detached.commits[0].is_root);
+    }
+
+    #[tokio::test]
+    async fn empty_subject_is_preserved_without_fabricating_text() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        init(&repo);
+        commit_empty_at(&repo, "", 1_700_000_000);
+        commit_at(&repo, "second", 1_700_000_001);
+
+        let chunk = GitRunner::history_page(&repo, None, 50).await.unwrap();
+        assert_eq!(chunk.commits.len(), 2);
+        assert_eq!(chunk.commits[0].message, "second");
+        assert_eq!(chunk.commits[1].message, "");
+        assert_eq!(chunk.commits[1].author, "History Test");
+        assert!(chunk.commits[1].is_root);
+    }
+
+    #[tokio::test]
+    async fn shallow_clone_lists_only_available_commits() {
+        let temp = tempfile::tempdir().unwrap();
+        let origin = temp.path().join("origin");
+        init(&origin);
+        commit_at(&origin, "one", 1_700_000_000);
+        commit_at(&origin, "two", 1_700_000_001);
+        commit_at(&origin, "three", 1_700_000_002);
+
+        let shallow = temp.path().join("shallow");
+        let url = format!("file://{}", origin.display());
+        let output = StdCommand::new("git")
+            .args(["clone", "--depth", "1", &url])
+            .arg(&shallow)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "shallow clone failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let chunk = GitRunner::history_page(&shallow, None, 50).await.unwrap();
+        assert!(chunk.anchor.is_some());
+        assert_eq!(chunk.commits.len(), 1);
+        assert_eq!(chunk.commits[0].message, "three");
+    }
+
+    #[tokio::test]
+    async fn same_second_ties_and_boundaries_page_without_duplicates_or_skips() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        init(&repo);
+        let base = 1_700_000_000;
+        let timestamps = [
+            base,
+            base + 1,
+            base + 1,
+            base + 2,
+            base + 2,
+            base + 2,
+            base + 3,
+        ];
+        for (index, timestamp) in timestamps.iter().enumerate() {
+            commit_at(&repo, &format!("commit {index}"), *timestamp);
+        }
+
+        let all = git(&repo, &["rev-list", "HEAD"], &[]);
+        let mut expected: Vec<(i64, String)> = all
+            .lines()
+            .map(|hash| commit_ts_and_hash(&repo, hash.trim()))
+            .collect();
+        expected.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
+
+        let mut anchor: Option<String> = None;
+        let mut cursor: Option<HistoryCursor> = None;
+        let mut collected: Vec<HistoryCommit> = Vec::new();
+        for _ in 0..20 {
+            let chunk = GitRunner::history_page(&repo, cursor.as_ref(), 2)
+                .await
+                .unwrap();
+            if anchor.is_none() {
+                anchor = chunk.anchor.clone();
+            }
+            assert!(anchor.is_some());
+            assert_eq!(chunk.anchor, anchor);
+            if chunk.commits.is_empty() {
+                break;
+            }
+            assert!(chunk.commits.len() <= 2);
+            let last = chunk.commits.last().unwrap().clone();
+            collected.extend(chunk.commits);
+            cursor = Some(HistoryCursor {
+                anchor: anchor.clone().unwrap(),
+                last_timestamp: Some(last.timestamp),
+                last_hash: Some(last.hash),
+            });
+        }
+
+        let got: Vec<(i64, String)> = collected
+            .iter()
+            .map(|commit| (commit.timestamp, commit.hash.clone()))
+            .collect();
+        assert_eq!(got, expected);
+        assert_eq!(collected.len(), 7);
+        let unique: HashSet<String> = collected.iter().map(|c| c.hash.clone()).collect();
+        assert_eq!(unique.len(), 7);
+    }
+
+    #[tokio::test]
+    async fn new_commit_after_first_page_is_excluded_by_fixed_anchor() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        init(&repo);
+        let base = 1_700_000_000;
+        commit_at(&repo, "first", base);
+        commit_at(&repo, "second", base + 1);
+        commit_at(&repo, "third", base + 2);
+
+        let first = GitRunner::history_page(&repo, None, 2).await.unwrap();
+        let anchor = first.anchor.clone().unwrap();
+        assert_eq!(first.commits.len(), 2);
+        assert_eq!(first.commits[0].message, "third");
+        assert_eq!(first.commits[1].message, "second");
+        let last = first.commits.last().unwrap().clone();
+        let cursor = HistoryCursor {
+            anchor: anchor.clone(),
+            last_timestamp: Some(last.timestamp),
+            last_hash: Some(last.hash.clone()),
+        };
+
+        let new_hash = commit_at(&repo, "newer", base + 3);
+        let second = GitRunner::history_page(&repo, Some(&cursor), 2)
+            .await
+            .unwrap();
+        assert_eq!(second.anchor.as_deref(), Some(anchor.as_str()));
+        assert_eq!(second.commits.len(), 1);
+        assert_eq!(second.commits[0].message, "first");
+        assert!(second.commits.iter().all(|commit| commit.hash != new_hash));
+
+        let last = second.commits.last().unwrap().clone();
+        let cursor = HistoryCursor {
+            anchor: anchor.clone(),
+            last_timestamp: Some(last.timestamp),
+            last_hash: Some(last.hash.clone()),
+        };
+        let exhausted = GitRunner::history_page(&repo, Some(&cursor), 2)
+            .await
+            .unwrap();
+        assert!(exhausted.commits.is_empty());
+    }
+
+    #[tokio::test]
+    async fn history_queries_leave_working_tree_and_head_untouched() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        init(&repo);
+        commit_at(&repo, "one", 1_700_000_000);
+        commit_at(&repo, "two", 1_700_000_001);
+
+        let before_status = git(&repo, &["status", "--porcelain=v1"], &[]);
+        let before_head = git(&repo, &["rev-parse", "HEAD"], &[]);
+        let before_mtimes = mtimes(&repo.join(".git"));
+
+        let first = GitRunner::history_page(&repo, None, 1).await.unwrap();
+        let last = first.commits.last().unwrap().clone();
+        let cursor = HistoryCursor {
+            anchor: first.anchor.clone().unwrap(),
+            last_timestamp: Some(last.timestamp),
+            last_hash: Some(last.hash),
+        };
+        let _ = GitRunner::history_page(&repo, Some(&cursor), 1)
+            .await
+            .unwrap();
+
+        let after_mtimes = mtimes(&repo.join(".git"));
+        let offenders: Vec<&PathBuf> = after_mtimes
+            .iter()
+            .filter(|(path, modified)| {
+                before_mtimes
+                    .get(*path)
+                    .is_none_or(|before| *modified > before)
+            })
+            .map(|(path, _)| path)
+            .collect();
+        assert!(
+            offenders.is_empty(),
+            "a .git file was touched by a read: {offenders:?}"
+        );
+        assert_eq!(
+            git(&repo, &["status", "--porcelain=v1"], &[]),
+            before_status
+        );
+        assert_eq!(git(&repo, &["rev-parse", "HEAD"], &[]), before_head);
     }
 }

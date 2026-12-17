@@ -7,6 +7,8 @@ import type {
   FilePreview,
   GitStepEvent,
   GroupActionResult,
+  HistoryPage,
+  HistoryRequest,
   Machine,
   MachineRemovalReport,
   MachineStateEvent,
@@ -176,6 +178,16 @@ export const backend = {
       'POST',
       '/api/repositories/changes',
       { path },
+    );
+  },
+
+  queryHistory(payload: HistoryRequest): Promise<HistoryPage> {
+    return request<HistoryPage>(
+      'query_history',
+      { request: payload },
+      'POST',
+      '/api/repositories/history',
+      payload,
     );
   },
 

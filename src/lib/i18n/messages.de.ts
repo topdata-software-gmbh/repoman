@@ -653,4 +653,123 @@ export const de: Record<MessageKey, string> = {
   'table.machineUnavailable': 'Nicht erreichbar — {action}',
   'toolbar.refreshMachine': 'Einen Rechner prüfen',
   'toolbar.refreshAll': 'Alles prüfen',
+
+  // Commit history timeline (specs/007)
+  'history.title': 'Verlauf',
+  'history.nav': 'Verlauf',
+  'history.rowAction': 'Verlauf',
+  'history.rowActionFor': 'Verlauf für {name} öffnen',
+  'history.groupActionFor': 'Verlauf für Gruppe {name} öffnen',
+  'history.close': 'Verlauf schließen',
+  'history.back': 'Zurück zur Liste',
+  'history.loading': 'Speicherpunkte werden geladen…',
+  'history.loadingMore': 'Ältere Speicherpunkte werden geladen…',
+  'history.loadMore': 'Mehr laden',
+  'history.endOfList': 'Keine älteren Speicherpunkte vorhanden.',
+  'history.list.caption': 'Speicherpunkte in {scope}',
+  'history.list.label': 'Liste der Speicherpunkte',
+  'history.column.repository': 'Projekt',
+  'history.column.message': 'Speicherpunkt',
+  'history.column.author': 'Verfasser',
+  'history.column.time': 'Wann',
+  'history.column.hash': 'Kurz-ID',
+  'history.mergeBadge': 'Zusammenführung',
+  'history.emptySubject': 'Keine Beschreibung',
+  'history.copyHash': 'Kurz-ID kopieren',
+  'history.copyHashFor': 'Kurz-ID {hash} kopieren',
+  'history.copy.success': 'Kurz-ID {hash} kopiert.',
+  'history.copy.failure':
+    'Die Kurz-ID konnte nicht kopiert werden. Markiere sie und kopiere sie von Hand.',
+  'history.scope.label': 'Verlaufsbereich',
+  'history.scope.switcherLabel': 'Verlaufsbereich wählen',
+  'history.scope.all': 'Alle Projekte',
+  'history.scope.repo': 'Projekt {name}',
+  'history.scope.group': 'Gruppe {name}',
+  'history.scope.groupFallback': 'Gruppe',
+  'history.scope.repoFallback': 'Projekt',
+  'history.scope.optionGroup': 'Gruppe: {name}',
+  'history.scope.optionRepo': 'Projekt: {name}',
+  'history.filter.label': 'Nach Gruppe filtern',
+  'history.filter.chip': 'Nach {name} filtern',
+  'history.filter.clear': 'Filter zurücksetzen',
+  'history.refresh': 'Aktualisieren',
+  'history.retry': 'Erneut versuchen',
+  'history.closeAction': 'Schließen',
+  'history.stale.title': 'Neue Speicherpunkte vorhanden',
+  'history.stale.text':
+    'Aktualisiere, um sie zu sehen. Deine aktuellen Zeilen bleiben bis dahin unverändert.',
+  'history.changed.title': 'Verlauf hat sich geändert',
+  'history.changed.text':
+    'Einige Speicherpunkte sind nicht mehr vorhanden. Aktualisiere oder wähle einen anderen Speicherpunkt.',
+  'history.partial.title': 'Einige Projekte konnten nicht gelesen werden',
+  'history.partial.text':
+    'Gerade nicht verfügbar: {names}. Andere Projekte werden weiterhin angezeigt. Aktualisiere, um es erneut zu versuchen.',
+  'history.unavailable.title': 'Dieses Projekt konnte nicht gelesen werden',
+  'history.unavailable.text':
+    '{name} ist gerade nicht verfügbar. Prüfe den Ordner oder den Rechner und aktualisiere dann.',
+  'history.mergeExplanation':
+    'Diese Zusammenführung wird mit dem Stand verglichen, den der Zweig direkt vor dem Zusammenführen hatte.',
+  'history.rootExplanation':
+    'Dies ist der erste Speicherpunkt in diesem Projekt. Alle Dateien werden als neu angezeigt.',
+  'history.detail.region':
+    'Details zu {message} in {repo} vom {time} ({hash})',
+  'history.detail.emptySelection.title': 'Wähle einen Speicherpunkt',
+  'history.detail.emptySelection.text':
+    'Wähle links einen Speicherpunkt oder bewege dich mit den Pfeiltasten durch die Liste.',
+  'history.detail.emptyCommit.title': 'Keine Dateien geändert',
+  'history.detail.emptyCommit.text': 'Dieser Speicherpunkt enthält keine Dateiänderungen.',
+  'history.detail.loading': 'Änderungen dieses Speicherpunkts werden geladen…',
+  'history.detail.back': 'Zurück zur Liste',
+  'history.detail.mergeLabel': 'Zusammenführung',
+  'history.detail.rootLabel': 'Erster Speicherpunkt',
+  'history.source.withParent': '{name} · {parent}',
+  'history.source.tooltip': '{path} auf {machine}',
+  'history.empty.noRepositories.title': 'Keine Projekte gefunden',
+  'history.empty.noRepositories.text':
+    'Füge zuerst einen Ordner hinzu oder suche nach Projekten und öffne dann den Verlauf erneut.',
+  'history.empty.unborn.title': 'Noch nichts gespeichert',
+  'history.empty.unborn.text':
+    'Dieses Projekt hat noch keine Speicherpunkte. Speichere Änderungen in Git, um den ersten Eintrag hier zu sehen.',
+  'history.empty.groupEmpty.title': 'Keine Projekte in dieser Gruppe',
+  'history.empty.groupEmpty.text':
+    'Füge Projekte zu {group} hinzu, um ihren Verlauf hier zu sehen.',
+  'history.empty.groupHasNoRepositories.title':
+    'Keine Projekte dieser Gruppe in deinem Arbeitsbereich',
+  'history.empty.groupHasNoRepositories.text':
+    'Füge die Projekte der Gruppe hinzu oder suche danach und aktualisiere dann.',
+  'history.empty.filtered.title': 'Keine Projekte passen zu den gewählten Gruppen',
+  'history.empty.filtered.text': 'Wähle eine andere Gruppe oder setze die Filter zurück.',
+  'history.empty.generic.title': 'Keine Speicherpunkte vorhanden',
+  'history.empty.generic.text':
+    'Aktualisiere, um erneut zu suchen, oder schließe diese Ansicht.',
+  'history.empty.action.addFolder': 'Ordner hinzufügen',
+  'history.empty.action.clearFilter': 'Filter zurücksetzen',
+  'history.empty.action.refresh': 'Aktualisieren',
+  'history.empty.action.close': 'Schließen',
+  'history.error.notRepository': 'Dieser Ordner ist kein Git-Projekt mehr.',
+  'history.error.historyChanged':
+    'Der Verlauf hat sich geändert und die Position ist nicht mehr verfügbar. Aktualisiere, um neu zu laden.',
+  'history.error.timeout':
+    'Dieses Projekt hat zu lange nicht geantwortet. Aktualisiere, um es erneut zu versuchen.',
+  'history.error.pathUnsupported': 'Dieser Projektort wird nicht unterstützt.',
+  'history.error.groupNotFound':
+    'Diese Gruppe gibt es nicht mehr. Aktualisiere und wähle einen anderen Bereich.',
+  'history.error.cursorInvalid':
+    'Die Listenposition ist nicht mehr gültig. Aktualisiere, um die Liste neu zu laden.',
+  'history.error.saveNotFound':
+    'Dieser Speicherpunkt ist nicht mehr verfügbar. Er wurde möglicherweise entfernt oder neu geschrieben.',
+  'history.error.generic': 'Der Verlauf konnte nicht geladen werden. Versuche es erneut.',
+  'history.workspace.label': 'Verlauf: {scope}',
+  'history.announce.scope': 'Verlauf: {scope}.',
+  'history.announce.selected':
+    'Gewählter Speicherpunkt: {message} in {repo}, {time}, {hash}.',
+  'history.keyboardHint': 'Mit den Pfeiltasten zwischen Speicherpunkten wechseln.',
+  'history.row.label':
+    'Projekt {repo}, Speicherpunkt {message}, von {author}, {time}, Zusammenführung, {hash}',
+  'history.row.labelNoMerge':
+    'Projekt {repo}, Speicherpunkt {message}, von {author}, {time}, {hash}',
+  'history.row.labelRepoScope':
+    'Speicherpunkt {message}, von {author}, {time}, {hash}',
+  'history.row.labelRepoScopeMerge':
+    'Speicherpunkt {message}, von {author}, {time}, Zusammenführung, {hash}',
 };

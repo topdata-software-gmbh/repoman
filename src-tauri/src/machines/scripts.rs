@@ -241,6 +241,95 @@ finish
     )
 }
 
+/// One read-only history page query.
+///
+/// input (one item per line): `<repo>`, `<anchor-or-dash>`,
+/// `<lastTimestamp-or-dash>`, `<lastHash-or-dash>`, `<limit>`.
+///
+/// output sections: `meta`, optional `state` (`unborn`), `error`, `anchor`,
+/// `commits` (shared `\x1f`-separated log format, one record per line), `done`.
+pub fn history_script() -> String {
+    assemble(
+        r#"
+IFS= read -r repo || repo=
+IFS= read -r anchor || anchor=-
+IFS= read -r last_ts || last_ts=-
+IFS= read -r last_hash || last_hash=-
+IFS= read -r limit || limit=50
+case "$limit" in ''|*[!0-9]*) limit=50;; esac
+[ "$limit" -ge 1 ] 2>/dev/null || limit=1
+if [ -z "$repo" ] || ! cd "$repo" 2>/dev/null; then
+  emit_str meta "exit=1 git=- truncated=0"
+  finish
+fi
+if ! git rev-parse --git-dir >/dev/null 2>&1; then
+  emit_str meta "exit=2 git=- truncated=0"
+  finish
+fi
+meta_ok
+if [ "$anchor" = "-" ]; then
+  resolved=$(git rev-parse --verify 'HEAD^{commit}' 2>/dev/null)
+  if [ -z "$resolved" ]; then
+    emit_str state "unborn"
+    finish
+  fi
+  anchor=$resolved
+else
+  case "$anchor" in ''|*[!0-9a-fA-F]*) emit_str error "history-changed"; finish;; esac
+  resolved=$(git rev-parse --verify "$anchor^{commit}" 2>/dev/null)
+  if [ -z "$resolved" ]; then
+    emit_str error "history-changed"
+    finish
+  fi
+  anchor=$resolved
+fi
+if [ "$last_ts" != "-" ]; then
+  case "$last_ts" in ''|*[!0-9]*) emit_str error "history-cursor-invalid"; finish;; esac
+  case "$last_hash" in ''|*[!0-9a-fA-F]*) emit_str error "history-cursor-invalid"; finish;; esac
+fi
+emit_str anchor "$anchor"
+fmt='%H%x1f%h%x1f%an%x1f%ct%x1f%P%x1f%s'
+min_ts() {
+  awk -F '\037' '$4 ~ /^[0-9]+$/ { if (min == "" || $4 + 0 < min + 0) min = $4 } END { if (min != "") print min }' "$1"
+}
+: > "$tmp/all"
+if [ "$last_ts" != "-" ]; then
+  git log "$anchor" --format="$fmt" --since="@$last_ts" --until="@$last_ts" >> "$tmp/all" 2>/dev/null || true
+  if [ "$last_ts" -gt 0 ]; then
+    older=$((last_ts - 1))
+    git log "$anchor" --format="$fmt" --until="@$older" --max-count="$limit" > "$tmp/older" 2>/dev/null || true
+    cat "$tmp/older" >> "$tmp/all"
+    cutoff=$(min_ts "$tmp/older")
+    if [ -n "$cutoff" ]; then
+      git log "$anchor" --format="$fmt" --since="@$cutoff" --until="@$cutoff" >> "$tmp/all" 2>/dev/null || true
+    fi
+  fi
+else
+  git log "$anchor" --format="$fmt" --max-count="$limit" > "$tmp/primary" 2>/dev/null || true
+  cat "$tmp/primary" >> "$tmp/all"
+  cutoff=$(min_ts "$tmp/primary")
+  if [ -n "$cutoff" ]; then
+    git log "$anchor" --format="$fmt" --since="@$cutoff" --until="@$cutoff" >> "$tmp/all" 2>/dev/null || true
+  fi
+fi
+awk -F '\037' -v last_ts="$last_ts" -v last_hash="$last_hash" '
+  NF < 6 { next }
+  last_ts != "-" {
+    ts = $4 + 0
+    lt = last_ts + 0
+    if (ts > lt) next
+    if (ts == lt && tolower($1) <= tolower(last_hash)) next
+  }
+  { print }
+' "$tmp/all" \
+  | sort -t "$(printf '\037')" -k4,4nr -k1,1 \
+  | awk -F '\037' -v limit="$limit" '!seen[$1]++ { print; count++; if (count >= limit) exit }' > "$tmp/commits"
+emit_file commits "$tmp/commits"
+finish
+"#,
+    )
+}
+
 /// Local branch names for one repository (one per line).
 pub fn branches_script() -> String {
     assemble(
@@ -320,6 +409,7 @@ mod tests {
             changes_script(),
             review_project_script(),
             review_file_script(),
+            history_script(),
             branches_script(),
             action_script(),
             commit_script(),
@@ -337,10 +427,171 @@ mod tests {
             refresh_script(),
             review_project_script(),
             review_file_script(),
+            history_script(),
         ] {
             assert!(!script.contains("{repo}"));
             assert!(!script.contains("{root}"));
             assert!(script.contains("IFS= read -r"));
         }
+    }
+
+    fn run_script(script: &str, stdin: &str) -> String {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("sh")
+            .arg("-c")
+            .arg(script)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("sh must be installed");
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        String::from_utf8_lossy(&output.stdout).to_string()
+    }
+
+    fn section(stdout: &str, name: &str) -> Option<String> {
+        let marker = format!("@@{name} ");
+        let start = stdout.find(&marker)?;
+        let rest = &stdout[start + marker.len()..];
+        let newline = rest.find('\n')?;
+        let length: usize = rest[..newline].parse().ok()?;
+        let body = &rest[newline + 1..];
+        Some(body[..length.min(body.len())].to_string())
+    }
+
+    fn git(dir: &std::path::Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .status()
+            .expect("git must be installed");
+        assert!(status.success(), "git {args:?} failed");
+    }
+
+    fn init_repo(dir: &std::path::Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        git(dir, &["init", "-b", "main"]);
+        git(dir, &["config", "user.name", "Test"]);
+        git(dir, &["config", "user.email", "test@example.com"]);
+    }
+
+    #[test]
+    fn history_script_frames_meta_state_anchor_commits_and_done() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        init_repo(&repo);
+        git(
+            &repo,
+            &["commit", "--allow-empty", "--allow-empty-message", "-m", ""],
+        );
+
+        let valid = run_script(
+            &history_script(),
+            &format!("{}\n-\n-\n-\n50\n", repo.display()),
+        );
+        assert!(section(&valid, "meta").unwrap().contains("exit=0"));
+        assert_eq!(section(&valid, "anchor").unwrap().trim().len(), 40);
+        let commits = section(&valid, "commits").unwrap();
+        let parsed = crate::history::parse_log_records(&commits);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].message, "");
+        assert!(parsed[0].is_root);
+        assert!(valid.ends_with("@@done 0\n"));
+
+        let unborn = temp.path().join("unborn");
+        init_repo(&unborn);
+        let unborn_out = run_script(
+            &history_script(),
+            &format!("{}\n-\n-\n-\n50\n", unborn.display()),
+        );
+        assert_eq!(section(&unborn_out, "state").unwrap().trim(), "unborn");
+        assert!(section(&unborn_out, "anchor").is_none());
+    }
+
+    #[test]
+    fn history_script_validates_repo_anchor_and_cursor_errors() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        init_repo(&repo);
+        git(&repo, &["commit", "--allow-empty", "-m", "first"]);
+        let head = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap();
+        let head = String::from_utf8_lossy(&head.stdout).trim().to_string();
+
+        let missing = temp.path().join("missing");
+        let missing_out = run_script(
+            &history_script(),
+            &format!("{}\n-\n-\n-\n50\n", missing.display()),
+        );
+        assert!(section(&missing_out, "meta").unwrap().contains("exit=1"));
+
+        let plain = temp.path().join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        let plain_out = run_script(
+            &history_script(),
+            &format!("{}\n-\n-\n-\n50\n", plain.display()),
+        );
+        assert!(section(&plain_out, "meta").unwrap().contains("exit=2"));
+
+        let bad_anchor = run_script(
+            &history_script(),
+            &format!(
+                "{}\n{}\n-\n-\n50\n",
+                repo.display(),
+                "0000000000000000000000000000000000000000"
+            ),
+        );
+        assert_eq!(
+            section(&bad_anchor, "error").unwrap().trim(),
+            "history-changed"
+        );
+        assert!(section(&bad_anchor, "anchor").is_none());
+
+        let bad_cursor = run_script(
+            &history_script(),
+            &format!("{}\n{}\nnot-a-number\n{}\n50\n", repo.display(), head, head),
+        );
+        assert_eq!(
+            section(&bad_cursor, "error").unwrap().trim(),
+            "history-cursor-invalid"
+        );
+    }
+
+    #[test]
+    fn history_script_never_interpolates_user_data_and_respects_limit() {
+        let script = history_script();
+        assert!(!script.contains("{repo}"));
+        assert!(!script.contains("{anchor}"));
+        assert!(script.contains("IFS= read -r repo"));
+        assert!(script.contains("IFS= read -r anchor"));
+        assert!(script.contains("IFS= read -r last_ts"));
+        assert!(script.contains("IFS= read -r last_hash"));
+        assert!(script.contains("IFS= read -r limit"));
+
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        init_repo(&repo);
+        for index in 0..5 {
+            std::fs::write(repo.join("f.txt"), format!("{index}\n")).unwrap();
+            git(&repo, &["add", "."]);
+            git(&repo, &["commit", "-m", &format!("commit {index}")]);
+        }
+        let out = run_script(
+            &history_script(),
+            &format!("{}\n-\n-\n-\n2\n", repo.display()),
+        );
+        let parsed = crate::history::parse_log_records(&section(&out, "commits").unwrap());
+        assert_eq!(parsed.len(), 2);
     }
 }

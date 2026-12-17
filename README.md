@@ -41,6 +41,16 @@ user's SSH agent, credential helpers, and GPG signing configuration.
   size/dimension caps, and explicit notices for binary, oversized, corrupt,
   unreadable, unavailable, and stale states. It never stages, saves, discards,
   or reverts anything.
+- **History** timeline for one repository, one curated group, or all discovered
+  repositories (local and remote): a flat newest-first list with repository,
+  author, relative time, and copyable short hash columns; group filters in the
+  all-repositories scope; explicit **Load more** paging anchored per repository;
+  a quiet **New saves available** notice with **Refresh** instead of silently
+  shifting rows; and the same read-only change viewer in a side-by-side detail
+  pane. Merge saves compare with the first parent, root saves compare against an
+  empty tree, vanished commits show the existing unavailable notice, and every
+  empty/partial state names the next action. Strictly read-only, session-only
+  state, bilingual DE/EN, keyboard and screen-reader operable.
 - Pull automatically sets aside unfinished changes and restores them afterwards;
   push creates the upstream branch when needed.
 - Friendly error messages translate common Git failures into the next action.
@@ -77,6 +87,31 @@ computer and resumed next time.
 
 The group toolbar wires the common actions; fetch, stash, and stash pop live under
 the **More** menu. The **All repos** page has no bulk actions.
+
+### History timeline
+
+Open **History** from a project row (group workspace or **All projects**), from
+a group in the sidebar, or from the top-level **History** entry in the sidebar.
+The workspace keeps the active scope in its header and lets you switch between
+all projects, any curated group, and the originating repository. In the
+all-repositories scope, group filter chips narrow the timeline to one or more
+groups' current members; overlapping groups are deduplicated.
+
+The list is flat and newest-first by commit time. Use the arrow keys, Home/End,
+Enter/Space, or the mouse to move selection; the detail pane follows and mounts
+the same read-only change viewer used elsewhere (side-by-side, unified, and
+technical display modes, previews, bounds, and notices). The hash column copies
+the short hash with live feedback. Older commits load only when you press
+**Load more**; per-repository anchors keep pages stable when new commits arrive.
+New saves never reorder the list automatically — a quiet notice offers
+**Refresh**, which preserves your selected save and scroll position when it
+still exists and shows a **History changed** notice when it was removed.
+
+All history state is session-only. Nothing is written to `config.json`,
+`localStorage`, or the repositories, and all Git reads go through the system
+`git` CLI (locally) or the existing static SSH script (remotely). Empty states
+cover no repositories, groups with no projects, filters with no matches, unborn
+repositories, and unavailable/unreachable sources, each with the next action.
 
 ### AI commit messages
 
@@ -439,6 +474,7 @@ All routes are under `/api` and require the token when one is configured.
 | POST | `/api/repositories/discover` | Scan paths and return repository states |
 | POST | `/api/repositories/refresh` | Refresh one repository |
 | POST | `/api/repositories/changes` | List changed files for one repository |
+| POST | `/api/repositories/history` | Scoped read-only commit history page (repo, group, or all) |
 | POST | `/api/repositories/review` | Read-only project inventory for the change viewer |
 | POST | `/api/repositories/review-file` | Bounded read-only preview for one file |
 | POST | `/api/repositories/commit` | Commit all changes in one repository |

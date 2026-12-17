@@ -6,11 +6,13 @@ import {
   Eye,
   GitBranch,
   GitMerge,
+  History as HistoryIcon,
   RefreshCw,
   Save,
   Upload,
 } from 'lucide-vue-next';
 import { TdBadge, TdButton, TdSpinner } from '@topdata-software-gmbh/ui-kit-web-vue3';
+import { useHistoryStore } from '../stores/historyStore';
 import { useRepoStore } from '../stores/repoStore';
 import { operationHint, t } from '../lib/i18n';
 import { branchLabel, statusBadges } from '../lib/repoStatus';
@@ -27,6 +29,7 @@ const props = withDefaults(
 );
 
 const store = useRepoStore();
+const historyStore = useHistoryStore();
 const refreshing = ref<string | null>(null);
 const pendingAction = ref<{ path: string; action: 'pull' | 'push' } | null>(null);
 const container = ref<HTMLElement | null>(null);
@@ -96,6 +99,10 @@ async function runAction(repo: Repository, action: 'pull' | 'push'): Promise<voi
 
 function isRowBusy(repo: Repository): boolean {
   return refreshing.value === repo.path || pendingAction.value?.path === repo.path;
+}
+
+function openHistory(repo: Repository, event?: Event): void {
+  void historyStore.openRepoScope(repo.path, event?.currentTarget ?? null);
 }
 
 function saveButtonHint(repo: Repository): string {
@@ -207,6 +214,17 @@ function saveButtonHint(repo: Repository): string {
               >
                 <template #icon-left><Eye /></template>
                 <span>{{ t('review.rowAction') }}</span>
+              </TdButton>
+
+              <TdButton
+                variant="ghost"
+                size="sm"
+                :aria-label="t('history.rowActionFor', { name: repo.name })"
+                :title="t('history.rowAction')"
+                @click="openHistory(repo, $event)"
+              >
+                <template #icon-left><HistoryIcon /></template>
+                <span>{{ t('history.rowAction') }}</span>
               </TdButton>
 
               <OperationHint v-if="!repo.state.isClean" :hint="saveButtonHint(repo)">

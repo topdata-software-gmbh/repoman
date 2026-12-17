@@ -2,6 +2,7 @@
 import { onMounted, onUnmounted } from 'vue';
 import { subscribeToEvents } from './lib/backend';
 import { t } from './lib/i18n';
+import { useHistoryStore } from './stores/historyStore';
 import { useRepoStore } from './stores/repoStore';
 import AllReposPage from './components/AllReposPage.vue';
 import AddScanPathModal from './components/AddScanPathModal.vue';
@@ -9,6 +10,7 @@ import GitLogDrawer from './components/GitLogDrawer.vue';
 import GroupEditorModal from './components/GroupEditorModal.vue';
 import GuidanceBanner from './components/GuidanceBanner.vue';
 import HelpModal from './components/HelpModal.vue';
+import HistoryWorkspace from './components/HistoryWorkspace.vue';
 import MachinesModal from './components/MachinesModal.vue';
 import OnboardingWizard from './components/OnboardingWizard.vue';
 import RepoTable from './components/RepoTable.vue';
@@ -20,9 +22,14 @@ import ToastStack from './components/ToastStack.vue';
 import Toolbar from './components/Toolbar.vue';
 
 const store = useRepoStore();
+const historyStore = useHistoryStore();
 let unsubscribe: (() => void) | null = null;
+let stopHistoryHeadListener: (() => void) | null = null;
 
 onMounted(async () => {
+  stopHistoryHeadListener = store.onRepoHeadChanged((key, head) => {
+    historyStore.markStaleIfHeadChanged(key, head);
+  });
   await store.initialize();
 
   try {
@@ -42,7 +49,10 @@ onMounted(async () => {
   }
 });
 
-onUnmounted(() => unsubscribe?.());
+onUnmounted(() => {
+  unsubscribe?.();
+  stopHistoryHeadListener?.();
+});
 </script>
 
 <template>
@@ -69,6 +79,7 @@ onUnmounted(() => unsubscribe?.());
     <!-- Mounted outside the branch so the live log is reachable during onboarding too. -->
     <ScanActivityModal />
     <ReviewViewer />
+    <HistoryWorkspace />
     <ToastStack />
   </div>
 </template>

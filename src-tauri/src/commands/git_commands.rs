@@ -139,6 +139,16 @@ pub async fn list_group_branches(
     service::list_group_branches(registry.inner(), repo_paths).await
 }
 
+/// Thin transport for the read-only commit history query (contract C1).
+#[tauri::command]
+pub async fn query_history(
+    config_state: State<'_, ConfigManager>,
+    registry: State<'_, Arc<MachineRegistry>>,
+    request: crate::history::HistoryRequest,
+) -> Result<crate::history::HistoryPage, String> {
+    service::query_history(config_state.inner(), registry.inner(), request).await
+}
+
 /// Thin transport for the read-only change viewer (contracts/review-commands C1).
 #[tauri::command]
 pub async fn review_project(

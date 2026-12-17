@@ -646,6 +646,122 @@ export const en = {
   'table.machineUnavailable': 'Not reachable — {action}',
   'toolbar.refreshMachine': 'Check one computer',
   'toolbar.refreshAll': 'Check everything',
+
+  // Commit history timeline (specs/007)
+  'history.title': 'History',
+  'history.nav': 'History',
+  'history.rowAction': 'History',
+  'history.rowActionFor': 'Open history for {name}',
+  'history.groupActionFor': 'Open history for group {name}',
+  'history.close': 'Close history',
+  'history.back': 'Back to list',
+  'history.loading': 'Loading saves…',
+  'history.loadingMore': 'Loading older saves…',
+  'history.loadMore': 'Load more',
+  'history.endOfList': 'No older saves to show.',
+  'history.list.caption': 'Saves in {scope}',
+  'history.list.label': 'Save list',
+  'history.column.repository': 'Project',
+  'history.column.message': 'Save',
+  'history.column.author': 'Author',
+  'history.column.time': 'When',
+  'history.column.hash': 'Short ID',
+  'history.mergeBadge': 'Merge',
+  'history.emptySubject': 'No description',
+  'history.copyHash': 'Copy short ID',
+  'history.copyHashFor': 'Copy short ID {hash}',
+  'history.copy.success': 'Short ID {hash} copied.',
+  'history.copy.failure':
+    'The short ID could not be copied. Select it and copy it manually.',
+  'history.scope.label': 'History scope',
+  'history.scope.switcherLabel': 'Choose history scope',
+  'history.scope.all': 'All projects',
+  'history.scope.repo': 'Project {name}',
+  'history.scope.group': 'Group {name}',
+  'history.scope.groupFallback': 'Group',
+  'history.scope.repoFallback': 'Project',
+  'history.scope.optionGroup': 'Group: {name}',
+  'history.scope.optionRepo': 'Project: {name}',
+  'history.filter.label': 'Filter by group',
+  'history.filter.chip': 'Filter by {name}',
+  'history.filter.clear': 'Clear filters',
+  'history.refresh': 'Refresh',
+  'history.retry': 'Try again',
+  'history.closeAction': 'Close',
+  'history.stale.title': 'New saves available',
+  'history.stale.text':
+    'Refresh to show them. Your current rows stay where they are until you refresh.',
+  'history.changed.title': 'History changed',
+  'history.changed.text':
+    'Some saves are no longer available. Refresh or choose another save.',
+  'history.partial.title': 'Some projects could not be read',
+  'history.partial.text':
+    'Not available right now: {names}. Other projects are still shown. Refresh to try again.',
+  'history.unavailable.title': 'This project could not be read',
+  'history.unavailable.text':
+    '{name} is not available right now. Check the folder or computer, then refresh.',
+  'history.mergeExplanation':
+    'This merge is compared with the branch before the merge.',
+  'history.rootExplanation':
+    'This is the first save in this project. All its files are shown as new.',
+  'history.detail.region': 'Details for {message} in {repo} at {time} ({hash})',
+  'history.detail.emptySelection.title': 'Choose a save to see its changes',
+  'history.detail.emptySelection.text':
+    'Select a save on the left, or move through the list with the arrow keys.',
+  'history.detail.emptyCommit.title': 'No files changed',
+  'history.detail.emptyCommit.text': 'This save does not contain file changes.',
+  'history.detail.loading': 'Loading changes for this save…',
+  'history.detail.back': 'Back to list',
+  'history.detail.mergeLabel': 'Merge save',
+  'history.detail.rootLabel': 'First save',
+  'history.source.withParent': '{name} · {parent}',
+  'history.source.tooltip': '{path} on {machine}',
+  'history.empty.noRepositories.title': 'No projects found',
+  'history.empty.noRepositories.text':
+    'Add a folder or look for projects first, then open History again.',
+  'history.empty.unborn.title': 'Nothing saved yet',
+  'history.empty.unborn.text':
+    'This project has no saves yet. Save changes to Git to see the first entry here.',
+  'history.empty.groupEmpty.title': 'No projects in this group',
+  'history.empty.groupEmpty.text':
+    'Add projects to {group} to see their history here.',
+  'history.empty.groupHasNoRepositories.title':
+    'No projects from this group in your workspace',
+  'history.empty.groupHasNoRepositories.text':
+    'Add or find the group’s projects, then refresh.',
+  'history.empty.filtered.title': 'No projects match the selected groups',
+  'history.empty.filtered.text': 'Choose another group or clear the filters.',
+  'history.empty.generic.title': 'No saves to show',
+  'history.empty.generic.text': 'Refresh to look again, or close this view.',
+  'history.empty.action.addFolder': 'Add folder',
+  'history.empty.action.clearFilter': 'Clear filters',
+  'history.empty.action.refresh': 'Refresh',
+  'history.empty.action.close': 'Close',
+  'history.error.notRepository': 'This folder is no longer a Git project.',
+  'history.error.historyChanged':
+    'This history changed and the timeline position is no longer available. Refresh to load it again.',
+  'history.error.timeout':
+    'This project took too long to answer. Refresh to try again.',
+  'history.error.pathUnsupported': 'This project location is not supported.',
+  'history.error.groupNotFound':
+    'This group no longer exists. Refresh to choose another scope.',
+  'history.error.cursorInvalid':
+    'The timeline position is no longer valid. Refresh to load the list again.',
+  'history.error.saveNotFound':
+    'This save is no longer available. It may have been removed or rewritten.',
+  'history.error.generic': 'The history could not be loaded. Try again.',
+  'history.workspace.label': 'History: {scope}',
+  'history.announce.scope': 'History: {scope}.',
+  'history.announce.selected':
+    'Selected save: {message} in {repo}, {time}, {hash}.',
+  'history.keyboardHint': 'Use the arrow keys to move between saves.',
+  'history.row.label':
+    'Repository {repo}, save {message}, by {author}, {time}, Merge, {hash}',
+  'history.row.labelNoMerge':
+    'Repository {repo}, save {message}, by {author}, {time}, {hash}',
+  'history.row.labelRepoScope': 'Save {message}, by {author}, {time}, {hash}',
+  'history.row.labelRepoScopeMerge':
+    'Save {message}, by {author}, {time}, Merge, {hash}',
 } as const;
 
 export type MessageKey = keyof typeof en;

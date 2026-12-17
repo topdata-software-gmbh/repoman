@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **History timeline.** Browse a flat, newest-first commit history for one
+  repository, a curated group, or all discovered repositories (local and
+  remote) from a new **History** row action, per-group sidebar action, and
+  top-level **History** sidebar entry. Selecting a save shows its changed files
+  and before/after comparison in the same workspace using the existing
+  read-only change viewer (first-parent merge comparisons, empty-tree root
+  comparisons, existing previews/notices/bounds). The timeline is anchored per
+  repository with explicit **Load more** pagination, a quiet **New saves
+  available** stale notice with **Refresh**, plain-language partial/unavailable
+  and empty states, collision-only repository disambiguation, keyboard and
+  screen-reader support in German and English, and is strictly read-only with
+  session-only state.
+- `query_history` Tauri command and `POST /api/repositories/history` route for
+  the shared scoped history query (local `GitRunner` and static remote history
+  script with parity/read-only tests).
 - **Repositories on other computers.** Save a connection address, search a
   folder on that machine, and see its projects beside your local ones with a
   *build-box* / *This computer* label. Review is read-only over one multiplexed

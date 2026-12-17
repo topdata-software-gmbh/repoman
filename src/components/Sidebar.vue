@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import { History as HistoryIcon } from 'lucide-vue-next';
 import {
   TdButton,
   TdIcon,
@@ -18,12 +19,24 @@ import {
 } from '@topdata-software-gmbh/ui-kit-web-vue3';
 import { groupColorStyle } from '../lib/groupDefaults';
 import { language, setLanguage, t } from '../lib/i18n';
+import { useHistoryStore } from '../stores/historyStore';
 import { useRepoStore } from '../stores/repoStore';
 import WordingSwitcher from './WordingSwitcher.vue';
 import type { RepoGroup } from '../types/domain';
 
 const store = useRepoStore();
+const historyStore = useHistoryStore();
 const { mode, toggle: toggleTheme } = useTheme();
+
+function openGroupHistory(group: RepoGroup, event?: Event): void {
+  const opener = event?.currentTarget ?? null;
+  void historyStore.openGroupScope(group.id, opener);
+}
+
+function openAllHistory(event?: Event): void {
+  const opener = event?.currentTarget ?? null;
+  void historyStore.openAllScope(opener);
+}
 
 const languageOptions: TdLanguageOption[] = [
   { value: 'de', label: 'Deutsch', short: 'DE' },
@@ -92,6 +105,15 @@ function scanChipLabel(): string {
             <span class="text-[11px] text-fg-dim">{{ store.repositories.length }}</span>
           </template>
         </TdSidebarItem>
+
+        <TdSidebarItem
+          :active="historyStore.open && historyStore.scope.kind === 'all'"
+          :aria-current="historyStore.open && historyStore.scope.kind === 'all' ? 'page' : undefined"
+          @click="openAllHistory($event)"
+        >
+          <template #icon><HistoryIcon class="h-3.5 w-3.5" /></template>
+          {{ t('history.nav') }}
+        </TdSidebarItem>
       </TdSidebarSection>
 
       <TdSidebarSection :label="t('sidebar.groups')">
@@ -135,7 +157,17 @@ function scanChipLabel(): string {
               <TdButton
                 variant="ghost"
                 size="sm"
-                class="p-1 text-fg-dim opacity-0 transition-opacity group-hover:opacity-100"
+                class="p-1 text-fg-dim opacity-0 transition-opacity focus-visible:opacity-100 focus-within:opacity-100 group-hover:opacity-100"
+                :title="t('history.rowAction')"
+                :aria-label="t('history.groupActionFor', { name: group.name })"
+                @click.stop="openGroupHistory(group, $event)"
+              >
+                <template #icon-left><HistoryIcon /></template>
+              </TdButton>
+              <TdButton
+                variant="ghost"
+                size="sm"
+                class="p-1 text-fg-dim opacity-0 transition-opacity focus-visible:opacity-100 focus-within:opacity-100 group-hover:opacity-100"
                 :title="t('sidebar.editGroup')"
                 :aria-label="t('sidebar.editGroup')"
                 @click.stop="store.openGroupEditor(group)"

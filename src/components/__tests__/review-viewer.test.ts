@@ -210,4 +210,40 @@ describe('ReviewViewer', () => {
 
     expect(bodyText()).toContain('No unsaved changes');
   });
+
+  it('keeps the modal header, footer, file selection, and display-mode switching intact', async () => {
+    store.reviewComparisons = new Map([
+      [PATH_A, comparison(PATH_A, [entry('a.ts'), entry('b.ts')])],
+    ]);
+    store.reviewSelectedFileByProject = new Map([[PATH_A, 'a.ts']]);
+    store.reviewPreviews = new Map([[key(PATH_A, 'a.ts'), textPreview('a.ts')]]);
+    mount(ReviewViewer, { attachTo: document.body });
+    await flushPromises();
+
+    expect(bodyText()).toContain('Review changes');
+    expect(bodyText()).toContain('Done');
+
+    const unified = Array.from(document.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Unified',
+    );
+    unified?.click();
+    await flushPromises();
+    expect(store.reviewDisplayMode).toBe('unified');
+
+    const options = document.querySelectorAll('[role="option"]');
+    expect(options).toHaveLength(2);
+    (options[1] as HTMLElement).click();
+    await flushPromises();
+    expect(store.reviewSelectedFileByProject.get(PATH_A)).toBe('b.ts');
+    expect(reviewFile).toHaveBeenCalledWith(
+      expect.objectContaining({ path: PATH_A, filePath: 'b.ts' }),
+    );
+
+    const done = Array.from(document.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Done',
+    );
+    done?.click();
+    await flushPromises();
+    expect(store.reviewOpen).toBe(false);
+  });
 });
